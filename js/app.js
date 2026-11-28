@@ -13,6 +13,10 @@ let filtroAtualCEO    = 'todas';
 let filtroAtualCoord  = 'conferencia';
 let filtroData        = null;
 let todasFestasCache  = [];
+let _festasCarregadas = false;  /* false até a lista de festas chegar (servidor ou cópia do aparelho com dados) */
+const _htmlCarregandoFestas = () => estadoVazio(navigator.onLine === false
+  ? 'Carregando as festas guardadas neste aparelho...'
+  : 'Carregando festas... (internet lenta pode demorar alguns segundos)');
 let roleAtivo         = null;   /* papel ativo quando usuário tem múltiplos papéis */
 let festaEditandoId   = null;   /* id da festa em edição */
 let linkConferenciaPendente = null; /* { festaId } quando um link de Conferência válido foi aberto */
@@ -1140,9 +1144,15 @@ function renderizarHomeCoordenador(festa) {
   festaAtual = festa;   /* usado pelo card da Folha de Conferência */
   /* Galpão não é etapa do coordenador: depois do retorno o card da festa
      some e ficam só as duas folhas em PDF (Juliana, 10-07) */
-  const ACAO_ETAPA = { conferencia: 'abrirConferencia', festa: 'avancarParaRetorno', retorno: 'abrirRetorno' };
+  /* separando: a conferência abre mesmo com a separação não finalizada no
+     sistema (11-28: o "Finalizar Separação" não chegou no servidor e o
+     coordenador ficou sem conseguir concluir) */
+  const ACAO_ETAPA = { separando: 'abrirConferencia', conferencia: 'abrirConferencia', festa: 'avancarParaRetorno', retorno: 'abrirRetorno' };
   const funcao = ACAO_ETAPA[festa.status];
   const etapaEncerrada = ['galpao', 'concluida'].includes(festa.status);
+  const subCard = festa.status === 'festa' ? 'Festa encerrada? Iniciar retorno'
+    : festa.status === 'separando' ? 'Conferência (separação ainda não finalizada)'
+    : funcao ? (STATUS_LABELS[festa.status] || festa.status) : 'Aguardando — ' + (STATUS_LABELS[festa.status] || festa.status);
 
   el.innerHTML = `
     ${saudacao}
@@ -1151,7 +1161,11 @@ function renderizarHomeCoordenador(festa) {
       <div class="inicio-card${funcao ? '' : ' inicio-card-desabilitado'}"
         ${funcao ? `onclick="${funcao}('${festa.id}')"` : ''}>
         <div class="inicio-card-nome">${_escHtml(festa.nome)}</div>
-        <div class="inicio-card-sub">${festa.status === 'festa' ? 'Festa encerrada? Iniciar retorno' : funcao ? (STATUS_LABELS[festa.status] || festa.status) : 'Aguardando — ' + (STATUS_LABELS[festa.status] || festa.status)}</div>
+        <div class="inicio-card-sub">${subCard}</div>
+      </div>
+      <div class="inicio-card" onclick="prepararFestaOffline('${festa.id}')">
+        <div class="inicio-card-nome">Preparar para usar sem internet</div>
+        <div class="inicio-card-sub">${_txtPreparadoAqui(festa.id) || 'Faça antes de sair do galpão, com internet'}</div>
       </div>`}
       ${festa.status === 'festa' ? `
       <div class="inicio-card" onclick="historico=['tela-inicial']; abrirReposicao('${festa.id}')">
@@ -1220,7 +1234,7 @@ function renderizarAgendaMeses() {
   const hojeMes = normalizarData(new Date()).slice(0, 7);
 
   if (!meses.length) {
-    el.innerHTML = estadoVazio('Nenhuma festa cadastrada.');
+    el.innerHTML = _festasCarregadas ? estadoVazio('Nenhuma festa cadastrada.') : _htmlCarregandoFestas();
     return;
   }
 
@@ -1264,7 +1278,7 @@ function renderizarAgendaDatas(mesKey) {
   const DIAS_SEM = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
 
   if (!dias.length) {
-    el.innerHTML = estadoVazio('Nenhuma festa neste mês.');
+    el.innerHTML = _festasCarregadas ? estadoVazio('Nenhuma festa neste mês.') : _htmlCarregandoFestas();
     return;
   }
 
@@ -1687,12 +1701,14 @@ async function carregarCEO() {
   sincronizarFestasDeContratos();
   carregarCachesEquipeParaCards();
 
-  unsubFestas = escutarFestas({}, festas => {
+  unsubFestas = escutarFestas({}, (festas, aindaCarregando) => {
     todasFestasCache = festas;
+    _festasCarregadas = !aindaCarregando;
     renderizarStatsCEO(festas);
     renderizarProducaoCEO();
     atualizarBadgeCompras();
     renderizarDashboardInicio();
+    if (!document.getElementById('tela-lista-festas')?.classList.contains('hidden')) atualizarVisaoCEO();
     if (!document.getElementById('tela-agenda-meses').classList.contains('hidden')) renderizarAgendaMeses();
     if (!document.getElementById('tela-agenda-datas').classList.contains('hidden')) renderizarAgendaDatas(_agendaMesSelecionado);
   });
@@ -1862,7 +1878,7 @@ function atualizarVisaoCEO() {
 
   document.getElementById('ceo-lista').innerHTML = lista.length
     ? lista.map(f => htmlCardFesta(f, 'ceo')).join('')
-    : estadoVazio('Nenhuma festa encontrada.');
+    : _festasCarregadas ? estadoVazio('Nenhuma festa encontrada.') : _htmlCarregandoFestas();
 }
 
 function filtrarFestas(valor) {
@@ -1981,15 +1997,16 @@ async function carregarColab() {
   }
 
   /* Escuta todas as festas e filtra no cliente para agendada + separando */
-  unsubFestas = escutarFestas({}, festas => {
+  unsubFestas = escutarFestas({}, (festas, aindaCarregando) => {
     todasFestasCache = festas;
+    _festasCarregadas = !aindaCarregando;
     const visiveis = festas
       .filter(f => f.status === 'agendada' || f.status === 'separando')
       .sort((a, b) => toDate(a.data) - toDate(b.data));
     const el = document.getElementById('colab-lista');
     el.innerHTML = visiveis.length
       ? visiveis.map(f => htmlCardFesta(f, 'colaborador')).join('')
-      : estadoVazio('Nenhuma festa aguardando separação no momento.');
+      : aindaCarregando ? _htmlCarregandoFestas() : estadoVazio('Nenhuma festa aguardando separação no momento.');
     renderizarAlertaHoje(festas, 'alerta-hoje-colab');
     /* renderizarProducaoCEO()/atualizarBadgeCompras() só mexem em elementos
        da tela Lista de Produção / menu do CEO — inofensivo aqui, e garante
@@ -2576,7 +2593,9 @@ async function mudarStatusFesta(id, novoStatus) {
   }
 
   try {
-    await atualizarFesta(id, { status: novoStatus });
+    /* statusManualEm: troca feita à mão — as regras só deixam a etapa voltar
+       pra trás assim (gravação velha que chega atrasada é recusada) */
+    await atualizarFesta(id, { status: novoStatus, statusManualEm: firebase.firestore.FieldValue.serverTimestamp() });
     toast(`Status alterado para "${label}".`, 'sucesso');
   } catch(e) {
     console.error(e);
@@ -2606,7 +2625,7 @@ function pararTimers() {
 function carregarCoord(status) {
   pararListeners();
   filtroAtualCoord = status;
-  unsubFestas = escutarFestas({ status }, festas => {
+  unsubFestas = escutarFestas({ status }, (festas, aindaCarregando) => {
     /* Coordenador só vê festas ativas (data de hoje em diante) — festas com
        data passada, esquecidas numa etapa, ficam só para o CEO resolver. */
     const hojeKey = normalizarData(new Date());
@@ -2614,7 +2633,7 @@ function carregarCoord(status) {
     const el = document.getElementById('coord-lista');
     el.innerHTML = ativas.length
       ? ativas.map(f => htmlCardFesta(f, 'coordenador')).join('')
-      : estadoVazio('Nenhuma festa nesta etapa.');
+      : aindaCarregando ? _htmlCarregandoFestas() : estadoVazio('Nenhuma festa nesta etapa.');
   });
 }
 
@@ -2638,6 +2657,8 @@ async function abrirConferencia(id) {
   fotosCache.confItens   = {};
   document.getElementById('preview-conf').innerHTML = '';
   document.getElementById('conf-obs').value = '';
+  const btnConcluir = document.getElementById('btn-conf-concluir');
+  if (btnConcluir) { btnConcluir.disabled = false; btnConcluir.textContent = 'Confirmar Conferência — Liberar para Festa'; }
 
   historico = [telaListaAtual()];
   mostrarTela('tela-conferencia', 'Conferência de Chegada');
@@ -2645,13 +2666,24 @@ async function abrirConferencia(id) {
   /* Recarrega o Cadastro sempre (quais itens exigem foto / ficam fora da
      conferência) — com cache de sessão, desligar "Conferir" no Cadastro só
      valia depois de sair e entrar de novo. */
-  {
+  /* Sinal fraco (11-28): se o Cadastro já está na memória, abre na hora e
+     atualiza em segundo plano; só espera quando ainda não tem nada. */
+  const recarregarCadastro = async () => {
     try {
       const [cfgs, cats] = await Promise.all([listarItemConfigs(), listarCategorias()]);
       itemConfigsCache = {};
       cfgs.forEach(c => { itemConfigsCache[c.nomeKey] = c; });
       categoriasCache = cats;
     } catch(e) { console.error('Erro ao carregar configs:', e); }
+  };
+  if (Object.keys(itemConfigsCache).length) {
+    recarregarCadastro().then(() => {
+      if (festaAtual?.id === id && !document.getElementById('tela-conferencia').classList.contains('hidden')) {
+        _renderSemFecharTeclado('tela-conferencia', () => renderizarConferencia(festaAtual));
+      }
+    });
+  } else {
+    await recarregarCadastro();
   }
 
   let primeira = true;
@@ -2750,7 +2782,12 @@ function htmlCardConfItem(item, ri, conferido) {
      chutando até acertar); a comparação só acontece ao confirmar a
      conferência, e os itens divergentes voltam UMA vez para recontagem. */
   const ceo        = souCeo();
-  const confVal    = item.qtdConferida;
+  /* Item ainda não contado: campo VAZIO. Todo item nasce com qtdConferida 0
+     e esse 0 aparecia no campo e entrava na conclusão como contado
+     (11-28). Só mostra número se alguém contou (salvo ou marcado). */
+  const salvoConf  = festaAtual?.contagensConf?.[_chaveFotoItem(item, ri)]?.qtd;
+  const temContagem = conferido || (salvoConf !== undefined && salvoConf !== null);
+  const confVal    = temContagem ? item.qtdConferida : undefined;
   const sepVal     = item.qtdSeparada || 0;
   /* Sem recontagem desde 10-11 — o coordenador conta uma vez só */
   const recontarPendente = false;
@@ -2809,7 +2846,11 @@ function htmlCardConfItem(item, ri, conferido) {
 }
 
 function renderizarConferencia(festa) {
-  document.getElementById('conf-info').innerHTML = htmlInfoFesta(festa) + htmlLinkConferenciaBtn(festa);
+  const avisoSepHtml = (festa.status === 'agendada' || festa.status === 'separando')
+    ? `<div class="alerta-divergencia" style="margin-top:10px">A separação desta festa ainda não foi finalizada no sistema. Pode conferir normalmente — o administrador é avisado.</div>`
+    : '';
+  document.getElementById('conf-info').innerHTML = htmlInfoFesta(festa) + htmlLinkConferenciaBtn(festa)
+    + avisoSepHtml + _htmlPrepararOffline(festa);
 
   /* Item com "Conferir" desligado no Cadastro não aparece pra ninguém —
      antes o CEO via todos e o Bar Back aparecia na conferência dela mesmo
@@ -2979,6 +3020,166 @@ async function _gravarContagemConf(idx, campos, fotoUrl) {
   await atualizarFesta(festaAtual.id, patch);
 }
 
+/* ══════════════════════════════════════════════════
+   PREPARAR PARA USAR SEM INTERNET (Juliana, 11-28)
+   Evento em fazenda sem sinal nenhum: o coordenador toca em "Preparar"
+   ainda no galpão, com internet. Baixa pro aparelho tudo que conferência
+   e retorno usam (festa, Cadastro, categorias, o próprio perfil pro login
+   automático, dados da Gestão do cabeçalho da folha, fotos já tiradas) e
+   avisa o CEO (festa.preparadoOffline.<uid>). Depois disso tudo funciona
+   sem sinal e sobe sozinho quando o celular pegar internet.
+══════════════════════════════════════════════════ */
+function _txtPreparadoAqui(festaId) {
+  try {
+    const t = +localStorage.getItem('rc_prep_' + festaId);
+    if (t) return 'Pronto neste aparelho desde ' + formatarDataHora(new Date(t));
+  } catch (_) {}
+  return '';
+}
+
+function _htmlPrepararOffline(festa, visaoCeo) {
+  const prep = Object.values(festa.preparadoOffline || {});
+  const quem = prep.length
+    ? 'Celulares preparados: ' + prep.map(p => `${_escHtml(p.nome || '?')}${p.em ? ' (' + formatarDataHora(p.em) + ')' : ''}`).join(', ')
+    : 'Nenhum celular preparou esta festa ainda.';
+  const aqui = _txtPreparadoAqui(festa.id);
+  return `
+    <div class="importar-or-box" style="margin-top:10px">
+      <div>
+        <div class="importar-or-titulo">Usar sem internet</div>
+        <div class="importar-or-desc">${aqui ? '<strong>' + aqui + '.</strong> ' : ''}Toque em Preparar antes de sair do galpão, com internet: o celular baixa a festa, o Cadastro e as fotos para fazer conferência e retorno sem sinal.${visaoCeo ? '<br>' + quem : ''}</div>
+      </div>
+      <button class="btn-secundario btn-sm" onclick="prepararFestaOffline('${festa.id}')">Preparar</button>
+    </div>`;
+}
+
+function _caixaPreparo(html, fim) {
+  let el = document.getElementById('caixa-preparo-offline');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'caixa-preparo-offline';
+    el.style.cssText = 'position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `
+    <div style="background:var(--branco,#fff);color:var(--texto,#222);border-radius:10px;max-width:440px;width:100%;padding:18px;max-height:85vh;overflow:auto">
+      <h3 style="margin:0 0 10px">Preparar para usar sem internet</h3>
+      ${html}
+      ${fim ? `<button class="btn-primario btn-full" style="margin-top:14px" onclick="document.getElementById('caixa-preparo-offline').remove()">OK</button>` : ''}
+    </div>`;
+}
+
+async function prepararFestaOffline(id) {
+  if (navigator.onLine === false) {
+    toast('Sem internet agora. Prepare com internet (wi-fi do galpão), antes de sair.', 'erro');
+    return;
+  }
+  const linhas = [];
+  const desenhar = (fim, extra = '') => _caixaPreparo(
+    linhas.map(l => `<div style="margin:4px 0"><strong style="color:${l.ok ? 'var(--verde,#2f7d32)' : 'var(--vermelho,#b91c1c)'}">${l.ok ? 'OK' : 'Faltou'}</strong> — ${l.t}</div>`).join('')
+    + (fim ? extra : '<div style="margin-top:8px;color:var(--cinza-500,#777)">Baixando... não feche esta tela.</div>'), fim);
+  const marcar = (ok, t) => { linhas.push({ ok, t }); desenhar(false); };
+  const comLimite = (p, ms = 30000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('demorou')), ms))]);
+  desenhar(false);
+
+  try { await navigator.storage?.persist?.(); } catch (_) {}
+
+  /* 1) festa (vai pra cópia do aparelho) */
+  let festa = null;
+  try {
+    const d = await comLimite(db.collection('festas').doc(id).get({ source: 'server' }));
+    festa = d.exists ? { id: d.id, ...d.data() } : null;
+    marcar(!!festa, festa ? `Festa e itens (${(festa.itens || []).length})` : 'Festa não encontrada');
+  } catch (e) { marcar(false, 'Festa — o servidor não respondeu. Tente de novo com internet melhor.'); }
+
+  /* 2) Cadastro e categorias */
+  try {
+    const s = await comLimite(db.collection('item_config').get({ source: 'server' }));
+    marcar(true, `Cadastro de itens (${s.size})`);
+  } catch (e) { marcar(false, 'Cadastro de itens'); }
+  try {
+    await comLimite(db.collection('categorias').get({ source: 'server' }));
+    marcar(true, 'Categorias');
+  } catch (e) { marcar(false, 'Categorias'); }
+  try {
+    const [cfgs, cats] = await Promise.all([listarItemConfigs(), listarCategorias()]);
+    itemConfigsCache = {};
+    cfgs.forEach(c => { itemConfigsCache[c.nomeKey] = c; });
+    categoriasCache = cats;
+  } catch (_) {}
+
+  /* 3) próprio perfil — o login automático sem internet lê dele */
+  try {
+    const uid = firebase.auth().currentUser?.uid;
+    if (uid) await comLimite(db.collection('usuarios').doc(uid).get({ source: 'server' }));
+    const lembrar = (() => { try { return localStorage.getItem('rc_auto_login') === '1'; } catch (_) { return false; } })();
+    marcar(lembrar, lembrar ? 'Login guardado neste aparelho'
+      : 'Login: este aparelho não está com "Lembrar" marcado — sem internet não vai conseguir entrar. Saia, entre de novo marcando "Lembrar" e prepare outra vez.');
+  } catch (e) { marcar(false, 'Perfil do usuário'); }
+
+  /* 4) cabeçalho da folha (dados da Gestão) */
+  if (festa) {
+    try {
+      localStorage.removeItem('rc_gestao_festa_' + id);
+      await _completarFestaComGestao(festa);
+      marcar(!!localStorage.getItem('rc_gestao_festa_' + id), 'Dados do evento para o cabeçalho das folhas');
+    } catch (_) { marcar(false, 'Dados do evento para o cabeçalho das folhas'); }
+  }
+
+  /* 5) fotos já tiradas (aparecem na tela e nas folhas em PDF) */
+  if (festa) {
+    const urls = new Set();
+    const add = u => { if (typeof u === 'string' && u.startsWith('http')) urls.add(u); };
+    Object.values(festa.fotosItensConf || {}).forEach(add);
+    Object.values(festa.fotosItensRet || {}).forEach(add);
+    (festa.itens || []).forEach(it => add(it.fotoConferencia));
+    ['fotosSeparacao', 'fotosConferencia', 'fotosConsumo', 'fotosRetorno'].forEach(c => (festa[c] || []).forEach(add));
+    Object.values(festa.fotosReposicao || {}).forEach(l => (Array.isArray(l) ? l : []).forEach(add));
+    const tamanhos = [400, 600, 1000];
+    const pedidos = [];
+    urls.forEach(u => tamanhos.forEach(w => pedidos.push(_urlMini(u, w))));
+    let baixadas = 0;
+    for (let i = 0; i < pedidos.length; i += 4) {
+      const res = await Promise.allSettled(pedidos.slice(i, i + 4).map(u => comLimite(fetch(u).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }), 30000)));
+      baixadas += res.filter(r => r.status === 'fulfilled').length;
+    }
+    const semSW = !navigator.serviceWorker?.controller;
+    if (!urls.size) marcar(true, 'Fotos: nenhuma foto nesta festa ainda');
+    else marcar(!semSW && baixadas === pedidos.length,
+      semSW ? 'Fotos: este navegador não está guardando arquivos — abra pelo ícone instalado ou pelo Safari/Chrome'
+            : `Fotos já tiradas (${urls.size})${baixadas < pedidos.length ? ' — algumas não baixaram, tente de novo' : ''}`);
+  }
+
+  /* 6) arquivos do sistema (tela e gerador de PDF) */
+  try {
+    await Promise.all(['./', './index.html', './manifest.json', './icons/folha-logo-topo.png', './icons/folha-logo-rodape.png']
+      .map(u => comLimite(fetch(u, { cache: 'reload' }), 20000)));
+    const pdfOk = typeof window.jspdf !== 'undefined';
+    marcar(pdfOk && !!navigator.serviceWorker?.controller, pdfOk ? 'Telas e gerador de PDF' : 'Gerador de PDF não carregou — recarregue a página e prepare de novo');
+  } catch (_) { marcar(false, 'Telas do sistema'); }
+
+  const tudoOk = linhas.every(l => l.ok);
+  if (festa && tudoOk) {
+    try { localStorage.setItem('rc_prep_' + id, String(Date.now())); } catch (_) {}
+    const uid = firebase.auth().currentUser?.uid;
+    if (uid) {
+      atualizarFesta(id, { [`preparadoOffline.${uid}`]: { nome: usuarioAtual?.nome || '', em: firebase.firestore.FieldValue.serverTimestamp() } })
+        .catch(e => console.warn('Aviso de preparado:', e));
+    }
+  }
+  const instalado = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
+  desenhar(true,
+    `<div style="margin-top:12px;padding:10px;border-radius:8px;background:${tudoOk ? 'var(--verde-claro,#e8f5e9)' : 'var(--amarelo-claro,#fff4e5)'}">
+      <strong>${tudoOk ? 'Pronto para usar sem internet.' : 'Ainda não está pronto — veja o que faltou e tente de novo com internet.'}</strong>
+      ${tudoOk ? '<br>No evento, abra o sistema pelo mesmo caminho de sempre (de preferência o ícone na tela inicial). Tudo que fizer fica salvo no celular e sobe sozinho quando pegar internet.' : ''}
+    </div>
+    ${instalado ? '' : `<div style="margin-top:10px;font-size:13px">Recomendado: instale o sistema na tela inicial para o celular não apagar o que está guardado.<br>iPhone: Safari, botão Compartilhar, "Adicionar à Tela de Início".<br>Android: Chrome, menu, "Instalar app".</div>`}`);
+  if (festaAtual?.id === id) {
+    const home = document.getElementById('inicio-conteudo');
+    if (home && papelAtual() === 'coordenador' && !document.getElementById('tela-inicial')?.classList.contains('hidden')) renderizarHomeCoordenador(festaAtual);
+  }
+}
+
 /* Grava um campo de um item específico da festa no Firestore sem perder o resto,
    mantendo festaAtual local em sincronia (evita perder dados já salvos ao atualizar a página) */
 async function persistirItemFesta(idx, patch) {
@@ -3094,12 +3295,16 @@ async function onFotoItemConf(idx, input) {
    que der, o resto vai pra fila de fotos. arrayUnion (não sobrescreve) pra a
    foto que subir depois pela fila somar com as enviadas agora, em qualquer
    ordem. */
+/* Concluir etapa nunca espera foto subir (11-28: com sinal fraco ficava em
+   "Salvando..." e parecia travado): as fotos vão direto pra fila do
+   aparelho, que envia em segundo plano logo depois da conclusão. As folhas
+   em PDF já leem as fotos da fila. */
 async function _fotosEtapa(files, pasta, campo) {
   if (!files.filter(Boolean).length) return { patch: {}, urls: [], naFila: 0 };
   try {
-    toast('Enviando fotos...', 'info');
-    const { urls, naFila } = await enviarFotosOuGuardar(files, festaAtual.id, pasta, campo);
-    return { patch: urls.length ? { [campo]: firebase.firestore.FieldValue.arrayUnion(...urls) } : {}, urls, naFila };
+    const { urls } = await enviarFotosOuGuardar(files, festaAtual.id, pasta, campo, true);
+    setTimeout(() => processarFilaFotos().catch(() => {}), 1500);
+    return { patch: urls.length ? { [campo]: firebase.firestore.FieldValue.arrayUnion(...urls) } : {}, urls, naFila: 0 };
   } catch (e) {
     console.error(`Fotos (${pasta}):`, e);
     toast('Não foi possível enviar nem guardar as fotos. O resto foi salvo — tire as fotos de novo.', 'erro');
@@ -3270,58 +3475,77 @@ async function concluirConferencia() {
      coordenador, que continua sem saber se bateu; as divergências aparecem
      pro CEO na tela inicial (card "Divergências na conferência"). */
 
+  /* Situação da festa: servidor se responder rápido, senão a cópia do
+     aparelho (sem internet a conferência é concluída mesmo assim e sobe
+     depois — pedido da Juliana, 11-28: o campo não pode parar por internet).
+     Concluída 2x em aparelhos diferentes: as regras do Firestore só aceitam
+     a PRIMEIRA conclusão que chegar (ver firestore.rules). */
+  if (btn.disabled) return;   /* toque duplo */
+  const liberarBtn = () => { btn.disabled = false; btn.textContent = 'Confirmar Conferência — Liberar para Festa'; };
   btn.disabled    = true;
+  btn.textContent = 'Verificando...';
+  let atual = null;
+  try { atual = await buscarFestaPorId(festaAtual.id); } catch (e) { console.warn('Leitura da festa ao concluir:', e); }
+  const base = atual || festaAtual;
+  if (['festa', 'retorno', 'galpao', 'concluida', 'cancelada'].includes(base.status)) {
+    liberarBtn();
+    toast(base.coordenador && base.status !== 'cancelada'
+      ? `A conferência desta festa já foi concluída por ${base.coordenador}${base.conferenciaFim ? ' em ' + formatarDataHora(base.conferenciaFim) : ''}. Nada foi alterado.`
+      : `Esta festa está em "${STATUS_LABELS[base.status] || base.status}" — a conferência não foi gravada. Avise o administrador.`, 'aviso');
+    return;
+  }
+  /* Festa ainda em Agendada/Separando (o "Finalizar Separação" não chegou
+     no servidor — 11-28): a conferência vale, e fica marcado pro CEO */
+  const separacaoNaoFinalizada = base.status !== 'conferencia';
+  /* Quantidades de TODOS os coordenadores (salvas item a item) */
+  festaAtual = _festaConfMesclada(base);
+
+  /* Itens sem contagem: avisa antes (não trava). Eles NÃO entram como 0 —
+     ficam marcados "não conferido" pro CEO (antes o 0 de fábrica do item
+     entrava como contado, 11-28) */
+  const foraDaConf = it => buscarConfigItemPorNome(it.nome)?.conferirCoord === false;
+  const salvoDe = (it, i) => festaAtual.contagensConf?.[_chaveFotoItem(it, i)]?.qtd;
+  const brutoDe = i => (document.getElementById(`conf-qty-${i}`)?.value || '').trim();
+  const semContagem = (it, i) => !foraDaConf(it) && !it.origemReposicao
+    && (salvoDe(it, i) === undefined || salvoDe(it, i) === null)
+    && brutoDe(i) === '' && it.conferidoEm === undefined;
+  const faltam = (festaAtual.itens || []).filter(semContagem);
+  if (faltam.length) {
+    const lista = faltam.slice(0, 15).map(it => '- ' + nomeBasDisplay(it.nome)).join('\n') + (faltam.length > 15 ? '\n...' : '');
+    if (!confirm(`Ainda há ${faltam.length} item(ns) sem contagem:\n\n${lista}\n\nConfirmar a conferência mesmo assim? Esses itens ficam registrados como NÃO CONFERIDOS.`)) {
+      liberarBtn();
+      return;
+    }
+  }
+
   btn.textContent = 'Salvando...';
 
   try {
-    /* Conferência concluída em 2 aparelhos: a 2ª (campos em branco) gravou 0
-       por cima da 1ª (Juliana 14:02 x Franklin 14:03, 10-11). Se a festa já
-       saiu da conferência, não grava de novo. */
-    try {
-      const atual = await buscarFestaPorId(festaAtual.id);
-      if (atual && atual.status !== 'conferencia') {
-        toast(`Esta conferência já foi concluída${atual.coordenador ? ' por ' + atual.coordenador : ''}. Nada foi alterado.`, 'aviso');
-        btn.disabled    = false;
-        btn.textContent = 'Confirmar Conferência — Liberar para Festa';
-        return;
-      }
-      /* Quantidades de TODOS os coordenadores: o que está salvo no banco,
-         não a tela de quem confirma (que pode estar desatualizada) */
-      if (atual) festaAtual = _festaConfMesclada(atual);
-    } catch (e) { console.warn('Checagem da conferência já concluída:', e); }
-
-    /* Montar itens com qtdConferida; itens sem conferência do coord mantêm qtdSeparada.
-       Cada foto é enviada isoladamente — se uma falhar, as demais e o resto da
-       conferência (quantidades, etc.) não são perdidos. */
+    /* Fotos de item tiradas nesta tela e ainda não enviadas: direto pra fila
+       do aparelho (a conclusão nunca espera foto subir) */
     const falhasFoto = [];
     let fotosNaFila = 0;
-    const itens = await Promise.all((festaAtual.itens || []).map(async (item, i) => {
-      const cfg = buscarConfigItemPorNome(item.nome);
-      if (cfg && cfg.conferirCoord === false) {
-        return { ...item, qtdConferida: item.qtdSeparada || 0 };
-      }
+    for (const [k, fotoFile] of Object.entries(fotosCache.confItens || {})) {
+      if (!fotoFile) continue;
+      try { await _guardarFotoItemConf(+k, fotoFile); fotosNaFila++; }
+      catch (e2) { console.error(e2); falhasFoto.push(festaAtual.itens?.[+k]?.nome || 'item'); }
+    }
+
+    const itens = (festaAtual.itens || []).map((item, i) => {
+      if (foraDaConf(item)) return { ...item, qtdConferida: item.qtdSeparada || 0 };
       /* Vale o que está salvo (de qualquer coordenador); o campo da tela só
          entra se esse item ainda não tem contagem salva */
-      const salvo        = festaAtual.contagensConf?.[_chaveFotoItem(item, i)]?.qtd;
-      const bruto        = (document.getElementById(`conf-qty-${i}`)?.value || '').trim();
-      const qtdConferida = (salvo !== undefined && salvo !== null) ? salvo
-        : bruto !== '' ? (parseFloat(bruto) || 0) : _qtdInicialConf(item);
-      const fotoFile     = fotosCache.confItens[i];
-      let fotoConferencia = item.fotoConferencia || null;
-      if (fotoFile) {
-        try {
-          if (navigator.onLine === false) throw new Error('offline');
-          const urls = await uploadFotos([fotoFile], festaAtual.id, `conf_item_${i}`);
-          fotoConferencia = urls[0] || fotoConferencia;
-        } catch (e) {
-          console.warn(`Foto do item "${item.nome}" vai pra fila:`, e);
-          try { await _guardarFotoItemConf(i, fotoFile); fotosNaFila++; }
-          catch (e2) { console.error(e2); falhasFoto.push(item.nome); }
-        }
-      }
-      return { ...item, qtdConferida, ...(fotoConferencia ? { fotoConferencia } : {}),
+      const salvo = salvoDe(item, i);
+      const bruto = brutoDe(i);
+      let qtdConferida;
+      if (salvo !== undefined && salvo !== null) qtdConferida = salvo;
+      else if (bruto !== '') qtdConferida = parseFloat(bruto.replace(',', '.')) || 0;
+      else if (item.conferidoEm !== undefined || item.origemReposicao) qtdConferida = _qtdInicialConf(item);
+      else return { ...item, qtdConferida: item.qtdSeparada || 0, naoConferido: true };
+      const { naoConferido, ...resto } = item;
+      return { ...resto, qtdConferida,
         conferidoPor: item.conferidoPor || usuarioAtual?.nome || '', conferidoEm: item.conferidoEm || new Date() };
-    }));
+    });
 
     /* Se algum item obrigatório continua sem foto após a tentativa, avisa mas
        não bloqueia (bloqueio temporariamente desativado — TODO: revisar). */
@@ -3339,6 +3563,7 @@ async function concluirConferencia() {
         const cfg = buscarConfigItemPorNome(it.nome);
         if (cfg && cfg.conferirCoord === false) return false;
         if (it.origemCoordenador) return false;   /* incluído na hora, não foi separado */
+        if (it.naoConferido) return false;        /* vai na lista própria (itensNaoConferidos) */
         return it.qtdConferida !== (it.qtdSeparada || 0);
       })
       .map(it => ({
@@ -3362,10 +3587,16 @@ async function concluirConferencia() {
       toast(`Aviso: não foi possível guardar a foto de "${falhasFoto.join(', ')}", mas o restante da conferência foi salvo.`, 'aviso');
     }
 
+    const itensNaoConferidos = itens.filter(it => it.naoConferido)
+      .map(it => ({ item: it.nome, separado: it.qtdSeparada || 0, unidade: it.unidade || 'un' }));
+
     await concluirEtapa(festaAtual.id, 'conferencia', {
       itens,
       divergencias,
       recontagens,
+      itensNaoConferidos,
+      ...(separacaoNaoFinalizada ? { separacaoNaoFinalizada: true } : {}),
+      conferidaSemInternet: navigator.onLine === false,
       obsConferencia:   document.getElementById('conf-obs').value,
       ...fotosGerais.patch,
       coordenador:      usuarioAtual.nome,
@@ -3383,7 +3614,9 @@ async function concluirConferencia() {
         ? `Conferência concluída com ${divergencias.length} divergência(s). Festa liberada.`
         : 'Conferência concluída sem divergências. Festa liberada.', divergencias.length ? 'aviso' : 'sucesso');
     } else {
-      toast('Conferência concluída. Festa liberada.', 'sucesso');
+      toast(navigator.onLine === false
+        ? 'Conferência concluída e salva neste aparelho. Sobe sozinha quando tiver internet — envie o PDF no grupo.'
+        : 'Conferência concluída. Festa liberada.', 'sucesso');
     }
 
     /* Folha de Conferência em PDF já pronta pra enviar no grupo (Juliana,
@@ -3468,7 +3701,42 @@ function _infoFolhaConferencia(festa) {
 /* A festa importada da Gestão só traz nome/cliente/data/hora/local/
    convidados — tipo de evento e nº da proposta ficam na Produção de lá.
    Completa o que faltar (sem gravar nada; sem internet, segue sem). */
+/* Os dados completados ficam guardados no aparelho (por festa): sem
+   internet, ou com a Gestão demorando, a folha usa a cópia guardada —
+   antes o PDF ficava esperando a Gestão responder (11-28). */
+const _CAMPOS_GESTAO_FOLHA = ['cliente', 'tipoEvento', 'contrato', 'local', 'hora', 'horaFim', 'convidados', 'valorHoraExtra'];
+function _gestaoGuardada(festa) {
+  try {
+    const g = JSON.parse(localStorage.getItem('rc_gestao_festa_' + festa.id) || 'null');
+    if (!g) return festa;
+    const comp = { ...festa };
+    _CAMPOS_GESTAO_FOLHA.forEach(k => {
+      const vazio = comp[k] === undefined || comp[k] === null || String(comp[k]).trim() === '';
+      if (vazio && g[k] !== undefined && g[k] !== null) comp[k] = g[k];
+    });
+    return comp;
+  } catch (_) { return festa; }
+}
 async function _completarFestaComGestao(festa) {
+  if (navigator.onLine === false) return _gestaoGuardada(festa);
+  try {
+    const comp = await Promise.race([
+      _completarFestaComGestaoRede(festa),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Gestão demorou')), 6000)),
+    ]);
+    try {
+      const g = {};
+      _CAMPOS_GESTAO_FOLHA.forEach(k => { if (comp[k] !== undefined) g[k] = comp[k]; });
+      localStorage.setItem('rc_gestao_festa_' + festa.id, JSON.stringify(g));
+    } catch (_) {}
+    return comp;
+  } catch (e) {
+    console.warn('Gestão indisponível, usando a cópia guardada:', e);
+    return _gestaoGuardada(festa);
+  }
+}
+
+async function _completarFestaComGestaoRede(festa) {
   try {
     const seps = await buscarSeparacoesGestao();
     if (!seps || !seps.length) return festa;
@@ -3567,6 +3835,9 @@ let _folhaPdf = null;   /* Promise<Blob> já preparado — o toque em "Enviar" c
 
 function abrirFolhaConferencia(festa, voltarParaDetalhe) {
   pararListeners();
+  /* Sempre com as contagens dos coordenadores (contagensConf) — aberta pelo
+     Detalhe ela lia só itens[].qtdConferida e saiu tudo 0 (11-28) */
+  festa = _festaConfMesclada(festa);
   _folhaConfAtual = festa;
   if (voltarParaDetalhe) {
     festaAtual = festa;
@@ -3854,7 +4125,7 @@ function abrirRetorno(id) {
   _garantirItemConfigs().then(() => {
     let primeira = true;
     unsubFesta = escutarFesta(id, festa => {
-      festaAtual = festa;
+      festaAtual = _festaConfMesclada(festa);   /* "enviado" = contagem da conferência */
       if (primeira) { primeira = false; _preencherRascunhoRetornoGeral(festa); }
       _renderSemFecharTeclado('tela-retorno', () => renderizarRetorno(festaAtual));
     });
@@ -4832,6 +5103,7 @@ async function _fotosDoFechamento(festa) {
 
 function abrirRelatorioRetorno(festa, voltarParaDetalhe) {
   pararListeners();
+  festa = _festaConfMesclada(festa);   /* Inicial = contagem da conferência */
   _fechAtual = festa;
   if (voltarParaDetalhe) {
     festaAtual = festa;
@@ -5073,7 +5345,8 @@ function _dadosFolhaChegada(festa) {
     return {
       i: l.i, item,
       nome: l.nome + (item.marca ? ` (${item.marca})` : ''),
-      inicial: `${_fmtQtd(l.qtd)} ${l.un}`,
+      /* sem contagem na conferência: não mostra o separado (contagem cega) */
+      inicial: item.naoConferido ? 'não conferido' : `${_fmtQtd(l.qtd)} ${l.un}`,
       reposta: '', consumo: '', quebras: '', retorno: '',
     };
   });
@@ -5863,11 +6136,32 @@ function abrirDetalheFesta(id) {
 }
 
 function renderizarDetalhe(festa) {
-  /* conferência em andamento: contagens salvas item a item (contagensConf) */
-  if (festa.status === 'conferencia') festa = _festaConfMesclada(festa);
+  /* contagens salvas item a item (contagensConf), em qualquer etapa */
+  festa = _festaConfMesclada(festa);
   const itens       = festa.itens || [];
   const divs        = festa.divergencias || [];
   const divsGal     = festa.divergenciasGalpao || [];
+
+  /* CEO abre a conferência daqui também com a separação não finalizada */
+  const abrirConfHTML = (festa.status === 'separando' || festa.status === 'conferencia')
+    ? `<div class="detalhe-acoes" style="margin-bottom:16px">
+        <button class="btn-primario" onclick="abrirConferencia('${festa.id}')">Abrir conferência</button>
+       </div>`
+    : '';
+
+  /* Avisos pro CEO (11-28) */
+  const avisos = [];
+  if (festa.separacaoNaoFinalizada) avisos.push('A conferência foi feita com a separação ainda não finalizada no sistema (o "Finalizar Separação" não tinha chegado).');
+  if (festa.conferidaSemInternet) avisos.push('A conferência foi concluída sem internet e enviada depois.');
+  if ((festa.itensNaoConferidos || []).length) {
+    avisos.push(`Itens NÃO conferidos pelo coordenador (entraram com a quantidade separada): ${festa.itensNaoConferidos
+      .map(x => `${_escHtml(nomeBasDisplay(x.item))} (sep. ${x.separado} ${_escHtml(x.unidade || 'un')})`).join(', ')}`);
+  }
+  const avisosHTML = avisos.length
+    ? `<div class="alerta-divergencia" style="margin-bottom:16px">${avisos.map(a => `<div style="margin-bottom:4px">${a}</div>`).join('')}</div>`
+    : '';
+  const prepHTML = ['agendada', 'separando', 'conferencia', 'festa', 'retorno'].includes(festa.status)
+    ? `<div style="margin-bottom:16px">${_htmlPrepararOffline(festa, true)}</div>` : '';
 
   const avancarHTML = festa.status === 'festa'
     ? `<div class="caixa-avancar">
@@ -5973,8 +6267,11 @@ function renderizarDetalhe(festa) {
       ${sepTimingHTML}
     </div>
 
+    ${avisosHTML}
     ${excluirHTML}
+    ${abrirConfHTML}
     ${linkConfHTML}
+    ${prepHTML}
     ${avancarHTML}
     ${htmlReposicoesFesta(festa)}
     ${folhaConferenciaHTML}
@@ -7275,7 +7572,7 @@ function htmlCardFesta(f, contexto) {
   } else if (contexto === 'colaborador') {
     onclick = `abrirSeparacao('${f.id}')`;
   } else if (contexto === 'coordenador') {
-    if      (f.status === 'conferencia') onclick = `abrirConferencia('${f.id}')`;
+    if      (f.status === 'conferencia' || f.status === 'separando') onclick = `abrirConferencia('${f.id}')`;
     else if (f.status === 'festa')       onclick = `abrirDetalheFesta('${f.id}')`;
     else if (f.status === 'retorno')     onclick = `abrirRetorno('${f.id}')`;
     else if (f.status === 'galpao')      onclick = `abrirGalpao('${f.id}')`;
@@ -10799,7 +11096,23 @@ async function sincronizarFestasDeContratos() {
     console.log('[syncContratos] futuros e não cancelados:', futuros.length, futuros.map(c => ({ id: c.id, nome: c.nomeEvento || c.nome, data: c.data, status: c.status })));
     if (!futuros.length) return;
 
-    const festasExistentes = await buscarTodasFestas();
+    /* Só com a lista do SERVIDOR. Com internet ruim a leitura caía na
+       cópia do aparelho (incompleta) e cada contrato sem festa nela virava
+       festa nova — 29 duplicadas em 11-28. Sem servidor, não cria nada. */
+    let festasExistentes;
+    try {
+      festasExistentes = await Promise.race([
+        buscarTodasFestasServidor(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('servidor demorou')), 20000)),
+      ]);
+    } catch (e) {
+      console.warn('[syncContratos] lista de festas do servidor indisponível — não cria nada agora:', e);
+      return;
+    }
+    if (!festasExistentes.length) {
+      console.warn('[syncContratos] servidor devolveu 0 festas — suspeito, não cria nada');
+      return;
+    }
     console.log('[syncContratos] festas já existentes aqui:', festasExistentes.length);
 
     let criadas = 0;

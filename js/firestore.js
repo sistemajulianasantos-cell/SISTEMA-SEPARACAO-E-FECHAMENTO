@@ -248,8 +248,20 @@ function escutarFestas(filtro, callback) {
     const festas = snap.docs
       .map(d => ({ id: d.id, ...d.data() }))
       .sort((a, b) => toDate(b.data) - toDate(a.data));
-    callback(festas);
+    /* 2º argumento: true quando a lista veio só da cópia do aparelho e está
+       vazia — ainda não dá pra dizer "nenhuma festa" (11-28: celular com
+       internet ruim mostrava "Nenhuma festa cadastrada") */
+    callback(festas, snap.metadata.fromCache && festas.length === 0);
   }, err => console.error('Firestore listener error:', err));
+}
+
+/* Todas as festas direto do servidor (nunca a cópia do aparelho, que pode
+   estar incompleta). Usado onde decidir com dado incompleto causa estrago:
+   a criação automática de festas a partir de Contratos criou 29 festas
+   duplicadas em 11-28 porque leu a cópia incompleta de um celular. */
+async function buscarTodasFestasServidor() {
+  const snap = await db.collection('festas').get({ source: 'server' });
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
 function escutarFesta(id, callback) {
@@ -263,6 +275,10 @@ function escutarFesta(id, callback) {
    (ex.: festaLinkAtivaId do coordenador apontando pra uma festa apagada). */
 function escutarFestaOuNula(id, callback) {
   return db.collection('festas').doc(id).onSnapshot(doc => {
+    /* Sem internet, "não existe" pode ser só "não está na cópia do
+       aparelho" — não trata como excluída (senão o coordenador perdia o
+       acesso à festa offline) */
+    if (!doc.exists && doc.metadata.fromCache) return;
     callback(doc.exists ? { id: doc.id, ...doc.data() } : null);
   });
 }
@@ -321,6 +337,7 @@ async function resetarParaAgendada(id, itens) {
   const DEL = () => firebase.firestore.FieldValue.delete();
   return db.collection('festas').doc(id).update({
     status:             'agendada',
+    statusManualEm:     TS(),   /* volta de etapa feita à mão (ver firestore.rules) */
     itens,
     editandoAgora:      null,
     alteracoes:         [],
@@ -1133,18 +1150,29 @@ async function _reduzirFoto(file) {
   }
 }
 
-async function _uploadCloudinary(file, festaId, tipo) {
+/* limiteMs: com sinal fraco o celular diz "tenho internet" e o envio ficava
+   esperando sem fim — a tela parecia travada (11-28). Na tela, desiste
+   rápido e a foto vai pra fila; a fila (em segundo plano) espera mais. */
+const UPLOAD_LIMITE_TELA_MS = 15000;
+const UPLOAD_LIMITE_FILA_MS = 120000;
+async function _uploadCloudinary(file, festaId, tipo, limiteMs = UPLOAD_LIMITE_TELA_MS) {
   file = await _reduzirFoto(file);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
   formData.append('folder', `festas/${festaId}/${tipo}`);
 
-  const resp = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`, {
-    method: 'POST',
-    body: formData,
-  });
-  const data = await resp.json();
+  const ctrl  = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), limiteMs);
+  let resp, data;
+  try {
+    resp = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`, {
+      method: 'POST',
+      body: formData,
+      signal: ctrl.signal,
+    });
+    data = await resp.json();
+  } finally { clearTimeout(timer); }
   if (!resp.ok || !data.secure_url) {
     throw new Error(data.error?.message || 'Falha no upload da foto');
   }
@@ -1233,7 +1261,7 @@ async function _processarFilaFotos() {
   for (const f of fila) {
     try {
       if (!f.url) {
-        f.url = await _uploadCloudinary(new Blob([f.dados], { type: f.tipoArquivo }), f.festaId, f.pasta);
+        f.url = await _uploadCloudinary(new Blob([f.dados], { type: f.tipoArquivo }), f.festaId, f.pasta, UPLOAD_LIMITE_FILA_MS);
         await _filaFotos('readwrite', st => st.put(f));   /* não reenvia se gravar falhar */
       }
       await _aplicarFotoEnviada(f);
@@ -1278,12 +1306,14 @@ window.addEventListener('load', () => setTimeout(() => processarFilaFotos().catc
 
 /* Envia as fotos de uma etapa; as que não subirem vão pra fila, com destino
    no campo da festa. Devolve as URLs enviadas agora e quantas ficaram na fila. */
-async function enviarFotosOuGuardar(files, festaId, pasta, campo) {
+/* soFila: não tenta enviar agora — usado ao concluir uma etapa, pra a
+   conclusão nunca ficar esperando foto subir (a fila envia depois). */
+async function enviarFotosOuGuardar(files, festaId, pasta, campo, soFila) {
   const urls = [];
   let naFila = 0;
   for (const file of files.filter(Boolean)) {
     try {
-      if (navigator.onLine === false) throw new Error('offline');
+      if (soFila || navigator.onLine === false) throw new Error('offline');
       urls.push(await _uploadCloudinary(file, festaId, pasta));
     } catch (_) {
       await guardarFotoNaFila(file, festaId, pasta, { tipo: 'lista', campo });

@@ -36,17 +36,38 @@ db.enablePersistence({ synchronizeTabs: true })
 
 (function () {
   const fs = firebase.firestore;
-  const ESPERA_ESCRITA_MS = 4000;
-  const ESPERA_LEITURA_MS = 6000;
+  /* Sinal fraco (11-28): o celular diz "tenho internet" mas a rede não
+     responde — esperar muito deixava a tela parada. Tempos curtos; depois
+     disso segue com o que está no aparelho. */
+  const ESPERA_ESCRITA_MS = 2000;
+  const ESPERA_LEITURA_MS = 3000;
   const semRede = () => navigator.onLine === false;
   const dormir  = ms => new Promise(r => setTimeout(r, ms));
 
   function naoTravar(p) {
     let liberado = false;
+    /* início de cada gravação ainda não confirmada pelo servidor — o aviso
+       só conta as que passaram de 2,5s (gravação normal some antes disso) */
+    const pend = window._gravacoesEmAberto = window._gravacoesEmAberto || new Map();
+    const chave = {};
+    pend.set(chave, Date.now());
+    const fim = () => {
+      pend.delete(chave);
+      if (typeof window._atualizarAvisoPendentes === 'function') window._atualizarAvisoPendentes();
+    };
+    p.then(fim, fim);
+    setTimeout(() => { if (typeof window._atualizarAvisoPendentes === 'function') window._atualizarAvisoPendentes(); }, 2500);
     p.catch(e => {
       if (!liberado) return;  /* erro antes de liberar: quem chamou já recebe */
       console.error('Gravação recusada pelo servidor:', e);
-      if (typeof toast === 'function') toast('Uma alteração não foi aceita pelo servidor: ' + (e.code || e.message || e), 'erro');
+      if (typeof toast !== 'function') return;
+      /* Recusa pelas regras: em geral uma conclusão de etapa que chegou
+         atrasada (outro aparelho já tinha concluído) — a primeira vale */
+      if (e && e.code === 'permission-denied') {
+        toast('Uma alteração feita sem internet chegou depois que a etapa já tinha sido concluída em outro aparelho. Vale a que chegou primeiro — confira a festa.', 'aviso');
+      } else {
+        toast('Uma alteração não foi aceita pelo servidor: ' + (e.code || e.message || e), 'erro');
+      }
     });
     return Promise.race([p, dormir(semRede() ? 0 : ESPERA_ESCRITA_MS).then(() => { liberado = true; })]);
   }
@@ -80,30 +101,66 @@ db.enablePersistence({ synchronizeTabs: true })
   fs.DocumentReference.prototype.get = lerSemTravar(fs.DocumentReference.prototype.get);
 })();
 
-/* Aviso fixo enquanto estiver sem internet + confirmação quando a fila
-   local terminar de subir. */
+/* Faixa fixa embaixo: sem internet e/ou alterações ainda não enviadas.
+   Motivo (11-28): o celular mostrava como feito o que ainda não tinha
+   chegado no servidor — a pessoa saía achando que estava tudo enviado.
+   Conta as gravações desta sessão (window._gravacoesEmAberto) e as que
+   ficaram de uma sessão anterior (waitForPendingWrites demorando). */
 (function () {
+  let anterioresPendentes = false;
+  let haviaPendencia = false;
+
   function atualizarAvisoRede() {
     let el = document.getElementById('aviso-offline');
     if (!el) {
+      if (!document.body) return;
       el = document.createElement('div');
       el.id = 'aviso-offline';
       el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px 16px;'
         + 'background:#B45309;color:#fff;font-size:13px;font-weight:600;text-align:center;display:none';
-      el.textContent = 'Sem internet — pode continuar usando. As alterações ficam salvas neste aparelho e sobem quando a conexão voltar.';
       document.body.appendChild(el);
     }
-    el.style.display = navigator.onLine ? 'none' : 'block';
+    const agora = Date.now();
+    const n = [...(window._gravacoesEmAberto || new Map()).values()].filter(t => agora - t > 2400).length;
+    const pendente = n > 0 || anterioresPendentes;
+    const offline = navigator.onLine === false;
+    if (!offline && !pendente) {
+      el.style.display = 'none';
+      if (haviaPendencia) {
+        haviaPendencia = false;
+        if (typeof toast === 'function') toast('Tudo enviado — o que foi feito neste aparelho já chegou no sistema.', 'sucesso');
+      }
+      return;
+    }
+    if (pendente) haviaPendencia = true;
+    const qtd = n > 0 ? `${n} alteração(ões)` : 'Alterações';
+    el.textContent = offline
+      ? (pendente
+          ? `Sem internet — ${qtd} salva(s) neste aparelho, aguardando internet. Pode continuar usando; não apague os dados do navegador nem desinstale.`
+          : 'Sem internet — pode continuar usando. O que fizer fica salvo neste aparelho e sobe quando a conexão voltar.')
+      : `${qtd} aguardando internet boa para enviar. Pode continuar usando; não apague os dados do navegador nem desinstale.`;
+    el.style.display = 'block';
   }
+  window._atualizarAvisoPendentes = atualizarAvisoRede;
+
+  /* Gravações de uma sessão anterior que ainda não subiram */
+  function checarAnteriores() {
+    let resolveu = false;
+    db.waitForPendingWrites().then(() => {
+      resolveu = true;
+      if (anterioresPendentes) { anterioresPendentes = false; atualizarAvisoRede(); }
+    }).catch(() => {});
+    setTimeout(() => { if (!resolveu) { anterioresPendentes = true; atualizarAvisoRede(); } }, 3000);
+  }
+
   window.addEventListener('offline', atualizarAvisoRede);
-  window.addEventListener('online', () => {
-    atualizarAvisoRede();
-    db.waitForPendingWrites()
-      .then(() => { if (typeof toast === 'function') toast('Internet voltou — tudo que foi feito offline já foi enviado.', 'sucesso'); })
-      .catch(() => {});
-  });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', atualizarAvisoRede);
-  else atualizarAvisoRede();
+  window.addEventListener('online', () => { atualizarAvisoRede(); checarAnteriores(); });
+  setInterval(atualizarAvisoRede, 5000);
+  /* a fila de gravações é por conta: checa quando a conta real entra */
+  firebase.auth().onAuthStateChanged(u => { if (u && !u.isAnonymous) setTimeout(checarAnteriores, 2000); });
+  const iniciar = () => { atualizarAvisoRede(); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar);
+  else iniciar();
 })();
 
 /* Guarda os arquivos do app no aparelho pra abrir sem internet (sw.js) */

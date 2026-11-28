@@ -82,7 +82,40 @@ service cloud.firestore {
       );
     }
 
-    match /festas/{id}             { allow read, write: if autenticadoReal(); }
+    /* ── Festas: proteção pra gravação feita SEM INTERNET que chega depois ──
+       (11-28) O celular guarda o que foi feito sem sinal e envia horas
+       depois. Essas regras valem no momento em que a gravação chega:
+       1) a etapa (status) nunca volta pra trás sozinha — ex.: um "Finalizar
+          Separação" preso num celular chegando depois da conferência. Só
+          volta quando é troca manual do CEO (o app grava statusManualEm =
+          hora do servidor junto, ver mudarStatusFesta/resetarParaAgendada).
+       2) cada etapa só é concluída UMA vez: a primeira conclusão que chegar
+          vale; outra conclusão atrasada (2º aparelho) é recusada inteira. */
+    function ordemStatus(s) {
+      return {'agendada': 0, 'separando': 1, 'conferencia': 2, 'festa': 3,
+              'retorno': 4, 'galpao': 5, 'concluida': 6}.get(s, -1);
+    }
+    function trocaManual() {
+      return request.resource.data.get('statusManualEm', null) == request.time;
+    }
+    function statusNaoVolta() {
+      let antes  = resource.data.get('status', 'agendada');
+      let depois = request.resource.data.get('status', 'agendada');
+      return depois == antes || depois == 'cancelada' || antes == 'cancelada'
+        || ordemStatus(depois) > ordemStatus(antes) || trocaManual();
+    }
+    function fimMantido(campo) {
+      return !(campo in resource.data)
+        || (campo in request.resource.data && request.resource.data[campo] == resource.data[campo]);
+    }
+    function etapasConcluidasMantidas() {
+      return trocaManual() || (fimMantido('separacaoFim') && fimMantido('conferenciaFim')
+        && fimMantido('retornoFim') && fimMantido('galpaoFim'));
+    }
+    match /festas/{id} {
+      allow read, create, delete: if autenticadoReal();
+      allow update: if autenticadoReal() && statusNaoVolta() && etapasConcluidasMantidas();
+    }
     match /estoque/{id}            { allow read, write: if autenticadoReal(); }
     match /categorias/{id}         { allow read, write: if autenticadoReal(); }
     match /item_config/{id}        { allow read, write: if autenticadoReal(); }
