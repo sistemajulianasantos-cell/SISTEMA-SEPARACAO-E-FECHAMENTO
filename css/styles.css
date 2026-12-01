@@ -3260,3 +3260,36 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
 .catalogo-card-ingr div { break-inside: avoid; }
 .catalogo-card-ingr strong { color: var(--cinza-900); }
 .catalogo-card-vazio { font-size: 12px; color: var(--cinza-400); }
+
+/* ── Foto do item na Separação (vem do Cadastro de Insumos da Gestão) ── */
+.item-sep-foto {
+  flex-shrink: 0;
+  width: 76px;
+  height: 76px;
+  margin: 14px 0 14px 14px;
+  border: 1px solid var(--cinza-300);
+  border-radius: 6px;
+  background: var(--cinza-100);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  cursor: pointer;
+}
+.item-sep-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.item-sep-foto span { font-size: 10px; color: var(--cinza-500, #9CA3AF); text-align: center; }
+.item-sep-card .item-sep-foto { width: 48px; height: 48px; margin: 0; align-self: center; }
+.item-sep-card .item-pend-info { flex: 1; min-width: 0; }
+.qty-pedido-orig { color: var(--cinza-500, #9CA3AF); font-size: 12px; }
+.foto-ampliada-fundo {
+  position: fixed; inset: 0; z-index: 9999;
+  background: rgba(0, 0, 0, .85);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 20px;
+}
+.foto-ampliada-fundo img { max-width: 100%; max-height: 80vh; border-radius: 8px; background: #fff; }
+.foto-ampliada-fechar { color: #fff; margin-top: 14px; font-size: 14px; }
+@media (max-width: 420px) {
+  .item-sep-foto { width: 60px; height: 60px; margin: 12px 0 12px 12px; }
+}

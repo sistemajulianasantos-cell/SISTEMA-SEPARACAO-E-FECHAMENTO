@@ -634,7 +634,33 @@ function mostrarTela(id, subtitulo = '') {
   }
 
   window.scrollTo(0, 0);
+  _armarVoltarCelular(id);
 }
+
+/* Botão voltar do celular: antes saía do app / ia pro início. Agora, fora
+   da tela inicial, fica uma "entrada" no histórico do navegador; o voltar
+   do celular consome essa entrada e faz o mesmo que o Voltar do app
+   (Juliana, 12-01). */
+const _TELAS_SEM_VOLTAR = ['tela-inicial', 'tela-setup', 'tela-login', 'tela-primeiro-acesso', 'tela-tv'];
+function _armarVoltarCelular(id) {
+  if (_TELAS_SEM_VOLTAR.includes(id) || history.state?.rcVoltar) return;
+  try { history.pushState({ rcVoltar: 1 }, '', location.href); } catch (_) {}
+}
+function _telaVisivel() {
+  return document.querySelector('.tela:not(.hidden)')?.id || null;
+}
+window.addEventListener('popstate', () => {
+  /* foto ampliada / menu lateral abertos: o voltar só fecha eles */
+  const foto = document.querySelector('.foto-ampliada-fundo');
+  if (foto || document.body.classList.contains('menu-lateral-aberto')) {
+    if (foto) foto.remove();
+    fecharMenuLateral();
+    _armarVoltarCelular(_telaVisivel());
+    return;
+  }
+  const tela = _telaVisivel();
+  if (tela && !_TELAS_SEM_VOLTAR.includes(tela)) goBack();
+});
 
 function navegar(id, subtitulo = '') {
   historico.push(id);
@@ -643,12 +669,15 @@ function navegar(id, subtitulo = '') {
 
 function goBack() {
   /* Ao sair da edição (cancelar), libera o separador */
-  const atual = historico[historico.length - 1];
+  const atual = _telaVisivel() || historico[historico.length - 1];
   if (atual === 'tela-editar-festa' && festaEditandoId) {
     atualizarFesta(festaEditandoId, { editandoAgora: null }).catch(() => {});
   }
 
-  historico.pop();
+  /* Várias telas abrem com historico = [tela de onde veio] sem empilhar a
+     própria tela — aí o pop tirava a tela anterior e o Voltar caía no
+     início. Só tira do topo se o topo for a tela que está aberta. */
+  if (historico[historico.length - 1] === atual) historico.pop();
   const anterior = historico[historico.length - 1];
   if (anterior) {
     if (anterior === 'tela-lista-festas') {
@@ -849,7 +878,7 @@ function renderizarDashboardInicio() {
     return fd >= inicioSemana && fd <= fimSemana;
   });
 
-  const itensProducao = agregarItensFestas(festasSemana)
+  const itensProducao = _agregarPendentesSeparacao(festasSemana)
     .filter(item => buscarConfigItem(item.nomeKey)?.eProducao === true)
     .sort((a, b) => b.total - a.total);
 
@@ -966,18 +995,38 @@ function _festaDestaSemana(f) {
   return d >= inicio && d <= fim;
 }
 
+/* Início (Produção da Semana / Compras Pendentes): item já separado não
+   está mais pendente e sai do card (Juliana, 12-01). Separar não mexe no
+   saldo do estoque, então o que já foi separado continua contado lá —
+   desconta como "reservado" pra não sobrar estoque de mentira pros outros. */
+function _agregarPendentesSeparacao(festas) {
+  const reservado = {};
+  const soPendentes = festas.map(f => {
+    (f.itens || []).forEach(it => {
+      if (!it.separado) return;
+      const k = nomeBaseKey(normalizarNomeItem(it.nome));
+      reservado[k] = (reservado[k] || 0) + qtdEmUnidadeBase(it.nome, it.qtdSeparada ?? it.qtdNecessaria ?? 0);
+    });
+    return { ...f, itens: (f.itens || []).filter(it => !it.separado) };
+  });
+  return agregarItensFestas(soPendentes).map(item => ({ ...item, reservadoBase: reservado[item.nomeKey] || 0 }));
+}
+function _estoqueLivre(est, item) {
+  return Math.max(0, (est?.qtd || 0) - (item.reservadoBase || 0));
+}
+
 function _itensFaltandoParaFestas() {
   const festasRelevantes = todasFestasCache.filter(f => _festaAindaVaiSair(f) && _festaDestaSemana(f));
   /* Item de produção não é compra — ele aparece só em Produção da Semana
      (pedido da Juliana em 10-07: os dois cards repetiam o mesmo item). */
-  return agregarItensFestas(festasRelevantes)
+  return _agregarPendentesSeparacao(festasRelevantes)
     .filter(item => {
       const cfg = buscarConfigItem(item.nomeKey);
       return cfg?.eProducao !== true && deveExibirNaListaCompras(cfg);
     })
     .map(item => {
       const est     = estoqueDoItem(item.nomeKey);
-      const qtdEst  = est?.qtd || 0;
+      const qtdEst  = _estoqueLivre(est, item);
       const unidade = unidadeEstoqueDoItem(item.nomeKey, est, item.unidade);
       const diff    = qtdEst - item.totalBase;
       const pct     = item.totalBase > 0 ? Math.min(100, Math.round((qtdEst / item.totalBase) * 100)) : 100;
@@ -1040,7 +1089,7 @@ function renderizarDashProducaoSemana(festasSemana, itens) {
      cobertos descem e ficam verdes (pedido da Juliana em 10-07). */
   const linhas = itens.map(item => {
     const est    = estoqueDoItem(item.nomeKey);
-    const qtdEst = est?.qtd || 0;
+    const qtdEst = _estoqueLivre(est, item);
     return {
       item, qtdEst,
       unEst: unidadeEstoqueDoItem(item.nomeKey, est, item.unidade),
@@ -2025,7 +2074,13 @@ async function abrirSeparacao(id) {
   document.getElementById('sep-obs').value = '';
   pararTimers();
 
-  historico = ['tela-colaborador'];
+  /* Voltar leva pra tela de onde abriu (lista de festas, Detalhe...) */
+  const deOnde = _telaVisivel();
+  if (deOnde && deOnde !== 'tela-separacao' && deOnde !== 'tela-inicial') {
+    if (historico[historico.length - 1] !== deOnde) historico.push(deOnde);
+  } else if (deOnde !== 'tela-separacao') {
+    historico = ['tela-inicial', 'tela-colaborador'];
+  }
   mostrarTela('tela-separacao', 'Separação');
 
   /* Garantir que configs e categorias estejam carregados (necessário para filtro de separação e stand-by) */
@@ -2211,6 +2266,7 @@ function renderizarSeparacao(festa) {
   `;
 
   if (buscaAtual) filtrarItensSep(buscaAtual);
+  carregarFotosItensSep();
 }
 
 function toggleAddItemSep() {
@@ -2289,8 +2345,12 @@ function htmlItemPendente(item, i) {
     ? `<div class="item-localizacao">${_escHtml(locParts.join(' / '))}</div>`
     : '';
   const badgeForn = htmlBadgeForn(item);
+  /* Quantidade que o separador já mexeu (- / + / digitou) sobrevive à tela
+     se redesenhar quando outro item é separado (Juliana, 12-01) */
+  const qtdTela = _qtdEditadaSep(i) ?? item.qtdNecessaria;
   return `
     <div class="item-pend-card">
+      ${htmlFotoItemSep(item)}
       <div class="item-pend-esquerda">
         <div class="item-pend-info">
           <div class="item-nome">
@@ -2299,14 +2359,14 @@ function htmlItemPendente(item, i) {
             <button class="btn-editar-nome" title="Remover item da festa" onclick="removerItemFesta(${i})">Remover</button>
           </div>
           ${badgeForn || ''}
-          <div class="item-sub">${_escHtml(item.unidade || 'un')} &mdash; total: <strong>${item.qtdNecessaria}</strong>${htmlConversaoUnidades(item.nome, item.qtdNecessaria)}</div>
+          <div class="item-sub" id="qty-total-${i}">${htmlTotalItemSep(item, qtdTela)}</div>
           ${locHtml}
         </div>
         <div class="item-pend-acoes">
           <div class="qty-ajuste-wrap">
             <button class="btn-qty" onclick="ajustarQty(${i},-1)">&#8722;</button>
             <input type="number" id="qty-ajuste-${i}" class="qty-ajuste"
-              value="${item.qtdNecessaria}" min="0" />
+              value="${qtdTela}" min="0" oninput="qtdSepDigitada(${i})" />
             <button class="btn-qty" onclick="ajustarQty(${i},1)">&#43;</button>
           </div>
         </div>
@@ -2325,11 +2385,12 @@ function htmlItemSeparado(item, i) {
   const parcial   = (item.qtdSeparada ?? 0) < (item.qtdNecessaria ?? 0);
   return `
     <div class="item-sep-card${parcial ? ' item-sep-parcial' : ''}">
+      ${htmlFotoItemSep(item)}
       <div class="item-pend-info">
         <div class="item-nome">${_escHtml(nomeBasDisplay(item.nome))}</div>
         ${badgeForn || ''}
         <div class="item-sub">
-          Separado: <strong>${item.qtdSeparada}</strong> de <strong>${item.qtdNecessaria}</strong> ${_escHtml(item.unidade || 'un')}${htmlConversaoUnidades(item.nome, item.qtdNecessaria)}
+          Separado: <strong>${item.qtdSeparada}</strong> de <strong>${item.qtdNecessaria}</strong> ${_escHtml(item.unidade || 'un')}${htmlConversaoUnidades(item.nome, item.qtdSeparada ?? item.qtdNecessaria)}
           ${parcial ? `<span class="badge-parcial">Parcial</span>` : ''}
         </div>
       </div>
@@ -2394,7 +2455,7 @@ function htmlItensPorGrupo(itens, tipo) {
     return `
       <div class="sep-grupo-header">
         <span class="sep-grupo-nome">${_escHtml(nome)}</span>
-        <span class="sep-grupo-badge">${lista.length} item${lista.length !== 1 ? 'ns' : ''}</span>
+        <span class="sep-grupo-badge">${lista.length} ${lista.length !== 1 ? 'itens' : 'item'}</span>
       </div>
       ${html}
     `;
@@ -2405,6 +2466,112 @@ function ajustarQty(i, delta) {
   const input = document.getElementById(`qty-ajuste-${i}`);
   if (!input) return;
   input.value = Math.max(0, (parseFloat(input.value) || 0) + delta);
+  qtdSepDigitada(i);
+}
+
+/* Quantidade a separar editada na tela, por festa + índice do item.
+   O "total" do card acompanha o que está no campo (ex.: 5 cx -> 4 cx
+   mostra "4 (= 96 un)" e o pedido original ao lado). */
+const _qtdSepEditada = {};
+/* chave pelo nome (não pelo índice): remover um item da festa muda os índices */
+function _chaveQtdSep(i) {
+  const item = festaAtual?.itens?.[i];
+  return item ? `${festaAtual.id}:${item.nome}` : null;
+}
+function _qtdEditadaSep(i) {
+  const chave = _chaveQtdSep(i);
+  const v = chave ? _qtdSepEditada[chave] : undefined;
+  return v === undefined ? null : v;
+}
+function qtdSepDigitada(i) {
+  const input = document.getElementById(`qty-ajuste-${i}`);
+  const item  = festaAtual?.itens?.[i];
+  if (!input || !item) return;
+  const v = parseFloat(input.value);
+  const chave = _chaveQtdSep(i);
+  if (isNaN(v) || v === item.qtdNecessaria) delete _qtdSepEditada[chave];
+  else _qtdSepEditada[chave] = v;
+  const el = document.getElementById(`qty-total-${i}`);
+  if (el) el.innerHTML = htmlTotalItemSep(item, isNaN(v) ? item.qtdNecessaria : v);
+}
+function htmlTotalItemSep(item, qtd) {
+  const un = _escHtml(item.unidade || 'un');
+  const mudou = qtd !== item.qtdNecessaria;
+  return `${un} &mdash; ${mudou ? 'separar' : 'total'}: <strong>${qtd}</strong>${htmlConversaoUnidades(item.nome, qtd)}`
+    + (mudou ? ` <span class="qty-pedido-orig">(pedido: ${item.qtdNecessaria})</span>` : '');
+}
+
+/* ── Foto do item na Separação ──
+   Vem do Cadastro de Insumos da Gestão (dados/insumoFoto_<id>, a mesma do
+   Catálogo) — cadastrar/trocar foto continua só lá. Busca uma vez por
+   sessão e guarda na memória; sem foto fica só o quadro vazio. */
+let _sepInsumoIdPorChave = null;   /* nomeBaseKey -> id do insumo na Gestão */
+let _sepInsumoIdsCarregando = null;
+const _sepFotoPorInsumo = {};      /* id -> base64 | null (null = sem foto) */
+const _sepFotoBuscando  = {};
+
+function _chaveFotoSep(item) { return nomeBaseKey(normalizarNomeItem(item.nome)); }
+
+function htmlFotoItemSep(item) {
+  const chave = _chaveFotoSep(item);
+  const id    = _sepInsumoIdPorChave?.[chave];
+  const foto  = id ? _sepFotoPorInsumo[id] : null;
+  return `<div class="item-sep-foto" data-foto-chave="${_esc(chave)}"${foto ? ` onclick="ampliarFotoItemSep(this)"` : ''}>`
+    + (foto ? `<img src="${foto}" alt="" loading="lazy">` : '<span>sem foto</span>')
+    + `</div>`;
+}
+
+async function carregarFotosItensSep() {
+  if (!_sepInsumoIdPorChave) {
+    if (!_sepInsumoIdsCarregando) {
+      _sepInsumoIdsCarregando = buscarInsumosGestao().then(insumos => {
+        if (insumos === null) { _sepInsumoIdsCarregando = null; return; } /* tenta de novo depois */
+        const mapa = {};
+        insumos.forEach(ins => {
+          if (!ins?.id) return;
+          [ins.nome, ...(ins.aliases || [])].forEach(n => {
+            if (!n) return;
+            const k = nomeBaseKey(normalizarNomeItem(n));
+            if (k && !(k in mapa)) mapa[k] = ins.id;
+          });
+        });
+        _sepInsumoIdPorChave = mapa;
+      });
+    }
+    await _sepInsumoIdsCarregando;
+    if (!_sepInsumoIdPorChave) return;
+  }
+  document.querySelectorAll('#sep-itens .item-sep-foto').forEach(el => {
+    const id = _sepInsumoIdPorChave[el.dataset.fotoChave];
+    if (!id) return;
+    if (id in _sepFotoPorInsumo) { _pintarFotoSep(el, _sepFotoPorInsumo[id]); return; }
+    if (!_sepFotoBuscando[id]) {
+      _sepFotoBuscando[id] = buscarFotoInsumoGestao(id).then(b64 => {
+        _sepFotoPorInsumo[id] = b64 || null;
+        delete _sepFotoBuscando[id];
+      });
+    }
+    _sepFotoBuscando[id].then(() => {
+      document.querySelectorAll(`#sep-itens .item-sep-foto[data-foto-chave="${CSS.escape(el.dataset.fotoChave)}"]`)
+        .forEach(e => _pintarFotoSep(e, _sepFotoPorInsumo[id]));
+    });
+  });
+}
+
+function _pintarFotoSep(el, foto) {
+  if (!foto || el.querySelector('img')) return;
+  el.innerHTML = `<img src="${foto}" alt="">`;
+  el.setAttribute('onclick', 'ampliarFotoItemSep(this)');
+}
+
+function ampliarFotoItemSep(el) {
+  const img = el.querySelector('img');
+  if (!img) return;
+  const fundo = document.createElement('div');
+  fundo.className = 'foto-ampliada-fundo';
+  fundo.onclick = () => fundo.remove();
+  fundo.innerHTML = `<img src="${img.src}" alt=""><div class="foto-ampliada-fechar">Toque para fechar</div>`;
+  document.body.appendChild(fundo);
 }
 
 /* ── Hold-to-confirm no botão Separar ── */
@@ -2427,7 +2594,9 @@ function cancelarHoldSepara(btn) {
 async function separarItem(i) {
   if (!festaAtual) return;
   const itens = (festaAtual.itens || []).map(it => ({ ...it }));
-  const qtd   = parseFloat(document.getElementById(`qty-ajuste-${i}`)?.value) ?? itens[i].qtdNecessaria;
+  const lida  = parseFloat(document.getElementById(`qty-ajuste-${i}`)?.value);
+  const qtd   = isNaN(lida) ? itens[i].qtdNecessaria : lida;
+  delete _qtdSepEditada[_chaveQtdSep(i)];
   itens[i]    = {
     ...itens[i],
     separado:    true,
@@ -6626,7 +6795,7 @@ function renderizarEditarFesta(festa) {
     return `
       <div class="sep-grupo-header">
         <span class="sep-grupo-nome">${_escHtml(nome)}</span>
-        <span class="sep-grupo-badge">${idxs.length} item${idxs.length !== 1 ? 'ns' : ''}</span>
+        <span class="sep-grupo-badge">${idxs.length} ${idxs.length !== 1 ? 'itens' : 'item'}</span>
       </div>
       ${idxs.map(i => htmlItemRow(todos[i], i)).join('')}
     `;
