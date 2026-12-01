@@ -3293,3 +3293,12 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
 @media (max-width: 420px) {
   .item-sep-foto { width: 60px; height: 60px; margin: 12px 0 12px 12px; }
 }
+
+/* Controle de Estoque: filtro "Só o que falta" */
+.est-filtro-falta {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; color: var(--cinza-700, #374151);
+  cursor: pointer; white-space: nowrap;
+}
+.est-filtro-falta input { width: 16px; height: 16px; margin: 0; }
+.est-falta-resumo { font-size: 13px; font-weight: 600; color: var(--vermelho, #B91C1C); margin: 0 0 8px; }

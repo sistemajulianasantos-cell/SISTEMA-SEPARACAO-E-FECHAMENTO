@@ -9770,6 +9770,16 @@ function filtrarEstoqueCat(val) {
   _reRenderEstoqueAtual();
 }
 
+/* "Só o que falta": lista de pendências — só item que alguma festa do
+   período pede e o estoque não cobre (Juliana, 12-01). Fica lembrado no
+   aparelho. */
+let _estoqueSoFalta = (() => { try { return localStorage.getItem('estoqueSoFalta') === '1'; } catch (_) { return false; } })();
+function filtrarEstoqueSoFalta(on) {
+  _estoqueSoFalta = !!on;
+  try { localStorage.setItem('estoqueSoFalta', on ? '1' : '0'); } catch (_) {}
+  _reRenderEstoqueAtual();
+}
+
 function ordenarEstoque(val) {
   _estoqueOrdem = val || 'az';
   _reRenderEstoqueAtual();
@@ -10885,9 +10895,17 @@ function renderizarEstoque(festas, estoqueMap) {
      dessa aba (mas continua no Sintético/Estoque R$, pra dar pra registrar
      estoque de qualquer item do Cadastro). */
   if (abaEstoqueAtual === 'analitico') itens = itens.filter(it => it.festas.length);
+  const chkFalta = document.getElementById('estoque-so-falta');
+  if (chkFalta) chkFalta.checked = _estoqueSoFalta;
+  let avisoFalta = '';
+  if (_estoqueSoFalta) {
+    itens = itens.filter(it => it.festas.length && (estoqueDoItem(it.nomeKey)?.qtd || 0) < it.totalBase);
+    avisoFalta = `<p class="est-falta-resumo">${itens.length} ${itens.length === 1 ? 'item faltando' : 'itens faltando'} para as festas do período</p>`;
+  }
   if (!itens.length) {
-    document.getElementById('estoque-conteudo').innerHTML =
-      estadoVazio('Nenhum item encontrado.');
+    document.getElementById('estoque-conteudo').innerHTML = _estoqueSoFalta
+      ? estadoVazio('Nada faltando: o estoque cobre todas as festas do período.')
+      : estadoVazio('Nenhum item encontrado.');
     return;
   }
 
@@ -10927,7 +10945,7 @@ function renderizarEstoque(festas, estoqueMap) {
     `;
   }
 
-  resumoValorHTML = _htmlAvisoEstoqueDuplicado() + resumoValorHTML;
+  resumoValorHTML = _htmlAvisoEstoqueDuplicado() + avisoFalta + resumoValorHTML;
   const elOut = document.getElementById('estoque-conteudo');
 
   if (_estoqueOrdem === 'maior' || _estoqueOrdem === 'menor') {

@@ -31,7 +31,7 @@
     form-action 'self';
   ">
   <title>Romero Coquetéis — Sistema</title>
-  <link rel="stylesheet" href="css/styles.css?v=53">
+  <link rel="stylesheet" href="css/styles.css?v=54">
 </head>
 <body>
 
@@ -1384,6 +1384,7 @@
           <option value="maior">Mais em estoque</option>
           <option value="menor">Menos em estoque</option>
         </select>
+        <label class="est-filtro-falta"><input type="checkbox" id="estoque-so-falta" onchange="filtrarEstoqueSoFalta(this.checked)"> Só o que falta</label>
       </div>
       <div class="producao-periodo" id="estoque-periodo">
         <span class="producao-periodo-label">Período das festas:</span>
@@ -1943,7 +1944,7 @@
 
   <script src="js/config.js?v=6"></script>
   <script src="js/firestore.js?v=69"></script>
-  <script src="js/app.js?v=199"></script>
+  <script src="js/app.js?v=200"></script>
   <script src="js/catalogo.js?v=2"></script>
 </body>
 </html>
