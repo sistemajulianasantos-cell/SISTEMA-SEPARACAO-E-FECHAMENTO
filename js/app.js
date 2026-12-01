@@ -245,7 +245,7 @@ function renderizarPainelTV(festas) {
     fd.setHours(0, 0, 0, 0);
     return fd >= inicioSemana && fd <= fimSemana;
   });
-  const producao = agregarItensFestas(festasSemana)
+  const producao = _agregarPendentesSeparacao(festasSemana)
     .filter(item => buscarConfigItem(item.nomeKey)?.eProducao === true);
 
   _tvRenderSeparando(separando);
@@ -996,23 +996,19 @@ function _festaDestaSemana(f) {
 }
 
 /* Início (Produção da Semana / Compras Pendentes): item já separado não
-   está mais pendente e sai do card (Juliana, 12-01). Separar não mexe no
-   saldo do estoque, então o que já foi separado continua contado lá —
-   desconta como "reservado" pra não sobrar estoque de mentira pros outros. */
+   está mais pendente e sai do card (Juliana, 12-01). O separado já saiu
+   fisicamente da prateleira — o estoque contado não tem mais ele, então
+   não desconta nada a mais (12-01: descontar "reservado" fazia copo já
+   separado aparecer como faltando). */
 function _agregarPendentesSeparacao(festas) {
-  const reservado = {};
-  const soPendentes = festas.map(f => {
-    (f.itens || []).forEach(it => {
-      if (!it.separado) return;
-      const k = nomeBaseKey(normalizarNomeItem(it.nome));
-      reservado[k] = (reservado[k] || 0) + qtdEmUnidadeBase(it.nome, it.qtdSeparada ?? it.qtdNecessaria ?? 0);
-    });
-    return { ...f, itens: (f.itens || []).filter(it => !it.separado) };
-  });
-  return agregarItensFestas(soPendentes).map(item => ({ ...item, reservadoBase: reservado[item.nomeKey] || 0 }));
+  return agregarItensFestas(festas.map(f => ({ ...f, itens: (f.itens || []).filter(it => !it.separado) })));
 }
-function _estoqueLivre(est, item) {
-  return Math.max(0, (est?.qtd || 0) - (item.reservadoBase || 0));
+function _estoqueLivre(est) {
+  return est?.qtd || 0;
+}
+/* Quanto ainda falta separar (unidade solta) — é isso que o estoque precisa cobrir */
+function _aSepararBase(item) {
+  return Math.max(0, (item.totalBase || 0) - (item.separadoBase || 0));
 }
 
 function _itensFaltandoParaFestas() {
@@ -8049,8 +8045,8 @@ function htmlProducaoSintetico(itens) {
     /* Compara sempre em unidade solta (totalBase) — o estoque é contado em
        unidade solta, comparar direto com item.total (que pode estar em CX)
        dava um "sobrando" ou "faltando" sem sentido. */
-    const diff   = qtdEst - item.totalBase;
-    const pct    = item.totalBase > 0 ? Math.min(100, Math.round((qtdEst / item.totalBase) * 100)) : 100;
+    const diff   = qtdEst - _aSepararBase(item);
+    const pct    = _aSepararBase(item) > 0 ? Math.min(100, Math.round((qtdEst / _aSepararBase(item)) * 100)) : 100;
     const cfg    = item.cfg;
     const badgeRefrig = cfg?.refrigerado
       ? `<span class="badge-refrigerado">Refrig.</span>` : '';
@@ -8062,7 +8058,7 @@ function htmlProducaoSintetico(itens) {
         <div class="producao-item-info">
           <div class="producao-item-nome">${_escHtml(nomeBasDisplay(item.nome))}</div>
           ${badgeRefrig || badgePrior ? `<div class="producao-item-badges">${badgeRefrig}${badgePrior}</div>` : ''}
-          <div class="producao-item-total">Necessário: <strong>${item.total}</strong> ${item.unidade}${htmlConversaoUnidades(item.nome, item.total)}</div>
+          <div class="producao-item-total">Necessário: <strong>${item.total}</strong> ${item.unidade}${htmlConversaoUnidades(item.nome, item.total)}${_htmlJaSeparado(item)}</div>
         </div>
         <div class="producao-item-nums">
           ${diff < 0
@@ -8091,7 +8087,7 @@ function htmlProducaoAnalitico(itens) {
   return itens.map(item => {
     const est    = estoqueDoItem(item.nomeKey);
     const qtdEst = est?.qtd || 0;
-    const diff   = qtdEst - item.totalBase;
+    const diff   = qtdEst - _aSepararBase(item);
     const cfg    = item.cfg;
     const badgeRefrig = cfg?.refrigerado
       ? `<span class="badge-refrigerado">Refrig.</span>` : '';
@@ -8288,7 +8284,7 @@ function _gerarImpressaoProducao(modo, sel) {
     if (sel.gruposFora[g.nome]) return;
     const itens = g.itens.filter(it => {
       if (sel.itensFora[it.nomeKey]) return false;
-      if (sel.soFalta && (estoqueDoItem(it.nomeKey)?.qtd || 0) - it.totalBase >= 0) return false;
+      if (sel.soFalta && (estoqueDoItem(it.nomeKey)?.qtd || 0) - _aSepararBase(it) >= 0) return false;
       return true;
     }).sort((a, b) => {
       const oA = a.cfg?.ordemSeparacao != null ? a.cfg.ordemSeparacao : 999;
@@ -8300,7 +8296,7 @@ function _gerarImpressaoProducao(modo, sel) {
     corpo += `<tr><td colspan="5" class="grupo">${esc(g.nome)} <span>(${itens.length} ${itens.length === 1 ? 'item' : 'itens'})</span></td></tr>`;
     itens.forEach(item => {
       const qtdEst = estoqueDoItem(item.nomeKey)?.qtd || 0;
-      const diff   = qtdEst - item.totalBase;
+      const diff   = qtdEst - _aSepararBase(item);
       const nome   = esc(nomeBasDisplay(item.nome)) + (item.cfg?.refrigerado ? ' <i>(refrig.)</i>' : '');
       const necess = `${item.total} ${esc(item.unidade)} ${esc(txt(htmlConversaoUnidades(item.nome, item.total)))}`;
       const estTxt = `${qtdEst} un ${esc(txt(htmlConversaoCaixas(item.nome, qtdEst)))}`;
@@ -8607,12 +8603,18 @@ function agregarItensFestas(festas) {
           unidade: buscarConfigItem(key)?.unidade || item.unidade || 'un',
           total:     0,   /* na unidade da festa (ex: CX) — só para exibição */
           totalBase: 0,   /* convertido pra unidade solta — para comparar com o estoque */
+          separado:     0, /* parte do total que já foi separada (unidade da festa) */
+          separadoBase: 0, /* idem, em unidade solta */
           festas:  [],
         };
       }
       const qtd = item.qtdNecessaria || 0;
       mapa[key].total     += qtd;
       mapa[key].totalBase += qtdEmUnidadeBase(item.nome, qtd);
+      if (item.separado) {
+        mapa[key].separado     += qtd;
+        mapa[key].separadoBase += qtdEmUnidadeBase(item.nome, qtd);
+      }
       mapa[key].festas.push({
         festaId:         f.id,
         festaNome:       f.nome,
@@ -8623,6 +8625,7 @@ function agregarItensFestas(festas) {
         itemIdx,
         nomeItem:        item.nome,   /* nome cru do item na festa — p/ casar na hora de editar, sem depender do índice */
         qtd,
+        separado:        !!item.separado,
       });
     });
   });
@@ -10899,7 +10902,7 @@ function renderizarEstoque(festas, estoqueMap) {
   if (chkFalta) chkFalta.checked = _estoqueSoFalta;
   let avisoFalta = '';
   if (_estoqueSoFalta) {
-    itens = itens.filter(it => it.festas.length && (estoqueDoItem(it.nomeKey)?.qtd || 0) < it.totalBase);
+    itens = itens.filter(it => it.festas.length && (estoqueDoItem(it.nomeKey)?.qtd || 0) < _aSepararBase(it));
     avisoFalta = `<p class="est-falta-resumo">${itens.length} ${itens.length === 1 ? 'item faltando' : 'itens faltando'} para as festas do período</p>`;
   }
   if (!itens.length) {
@@ -11022,8 +11025,10 @@ function htmlEstoqueSintetico(item, est) {
      existe — evita criar um doc duplicado numa chave irmã. */
   const saveKey    = est?.nomeKey || item.nomeKey;
   const semDemanda = !item.festas.length;
-  const diff       = qtdEst - item.totalBase;
-  const pct        = item.totalBase > 0 ? Math.min(100, Math.round((qtdEst / item.totalBase) * 100)) : 100;
+  /* Já separado saiu da prateleira: o estoque só precisa cobrir o que falta separar */
+  const aSeparar   = _aSepararBase(item);
+  const diff       = qtdEst - aSeparar;
+  const pct        = aSeparar > 0 ? Math.min(100, Math.round((qtdEst / aSeparar) * 100)) : 100;
   const podeEditar = souCeo(); /* separador só visualiza — não edita quantidade nem pede compra */
 
   return `
@@ -11032,7 +11037,7 @@ function htmlEstoqueSintetico(item, est) {
         <div class="estoque-item-nome">${_escHtml(item.nome)} <a href="#" style="font-size:11px;font-weight:400;color:var(--cinza-600);text-decoration:underline" onclick="event.preventDefault(); abrirHistoricoItemMov('${_esc(nomeBaseKey(est?.nomeKey || item.nomeKey))}','${_esc(item.nome)}')">ver quem lançou</a></div>
         <div class="estoque-item-total">${semDemanda
           ? '<span style="color:var(--cinza-500)">Sem festa ativa</span>'
-          : `Necessário: <strong>${item.total}</strong> ${_escHtml(item.unidade)}${htmlConversaoUnidades(item.nome, item.total)}`}</div>
+          : `Necessário: <strong>${item.total}</strong> ${_escHtml(item.unidade)}${htmlConversaoUnidades(item.nome, item.total)}${_htmlJaSeparado(item)}`}</div>
       </div>
       <div class="estoque-body-row">
         <span class="estoque-body-label">Em estoque:</span>
@@ -11068,11 +11073,16 @@ function htmlEstoqueSintetico(item, est) {
   `;
 }
 
+function _htmlJaSeparado(item) {
+  if (!item.separado) return '';
+  return ` <span class="est-ja-separado">(já separado: ${_fmtQtd(item.separado)} ${_escHtml(item.unidade)})</span>`;
+}
+
 function htmlEstoqueAnalitico(item, est) {
   const unEst      = unidadeEstoqueDoItem(item.nomeKey, est);
   const qtdEst     = est?.qtd || 0;
   const semDemanda = !item.festas.length;
-  const diff       = qtdEst - item.totalBase;
+  const diff       = qtdEst - _aSepararBase(item);
   const podeEditar = souCeo(); /* separador só visualiza — não edita quantidade nem pede compra */
 
   const MESES_ABR = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
@@ -11097,6 +11107,7 @@ function htmlEstoqueAnalitico(item, est) {
             <span class="badge badge-${f.festaStatus}" style="font-size:9px;margin-left:4px">
               ${_escHtml(STATUS_LABELS[f.festaStatus] || f.festaStatus)}
             </span>
+            ${f.separado ? '<span class="est-ja-separado">já separado</span>' : ''}
           </div>
           ${infoTxt ? `<div class="analitico-festa-info">${infoTxt}</div>` : ''}
         </div>
@@ -11122,7 +11133,7 @@ function htmlEstoqueAnalitico(item, est) {
         <div class="estoque-item-total">
           ${semDemanda
             ? `<span style="color:var(--cinza-500)">Sem festa ativa</span> &nbsp;|&nbsp; Estoque: <strong>${qtdEst}</strong> ${_escHtml(unEst)}${htmlConversaoCaixas(item.nome, qtdEst)}`
-            : `Total: <strong>${item.total}</strong> ${_escHtml(item.unidade)}${htmlConversaoUnidades(item.nome, item.total)} &nbsp;|&nbsp;
+            : `Total: <strong>${item.total}</strong> ${_escHtml(item.unidade)}${htmlConversaoUnidades(item.nome, item.total)}${_htmlJaSeparado(item)} &nbsp;|&nbsp;
                Estoque: <strong>${qtdEst}</strong> ${_escHtml(unEst)}${htmlConversaoCaixas(item.nome, qtdEst)}
                <span class="${diff < 0 ? 'deficit-text' : 'ok-text'}" style="font-weight:700">
                  &nbsp;(${diff < 0 ? 'falta ' + Math.abs(diff) : 'sobra ' + diff} ${_escHtml(unEst)}${htmlConversaoCaixas(item.nome, diff < 0 ? Math.abs(diff) : diff)})

@@ -3302,3 +3302,4 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
 }
 .est-filtro-falta input { width: 16px; height: 16px; margin: 0; }
 .est-falta-resumo { font-size: 13px; font-weight: 600; color: var(--vermelho, #B91C1C); margin: 0 0 8px; }
+.est-ja-separado { font-size: 11px; font-weight: 600; color: var(--verde, #15803D); margin-left: 4px; }
