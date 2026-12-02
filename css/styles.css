@@ -3293,8 +3293,14 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
 }
 .foto-ampliada-fundo img { max-width: 100%; max-height: 80vh; border-radius: 8px; background: #fff; }
 .foto-ampliada-fechar { color: #fff; margin-top: 14px; font-size: 14px; }
-@media (max-width: 420px) {
-  .item-pend-card .item-sep-foto { width: 96px; }
+/* Celular: foto + meio (− qtd +) + Separar precisam caber na largura toda */
+.forn-card { max-width: 100%; flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .item-pend-card .item-sep-foto { width: 72px; min-height: 0; }
+  .item-pend-card .item-pend-esquerda { padding: 12px 10px; }
+  .item-pend-card .btn-qty { width: 40px; height: 40px; }
+  .item-pend-card .qty-ajuste { width: 50px; }
+  .item-pend-card .btn-separar { width: 88px; min-width: 88px; font-size: 16px; }
 }
 
 /* Controle de Estoque: filtro "Só o que falta" */
