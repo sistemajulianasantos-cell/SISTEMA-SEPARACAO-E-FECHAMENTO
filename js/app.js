@@ -2079,14 +2079,27 @@ async function abrirSeparacao(id) {
   }
   mostrarTela('tela-separacao', 'Separação');
 
-  /* Garantir que configs e categorias estejam carregados (necessário para filtro de separação e stand-by) */
-  if (!Object.keys(itemConfigsCache).length) {
-    try {
-      const [cfgs, cats] = await Promise.all([listarItemConfigs(), listarCategorias()]);
-      itemConfigsCache = {};
-      cfgs.forEach(c => { itemConfigsCache[c.nomeKey] = c; });
+  /* Configs e categorias (filtro de separação e stand-by). Relê SEMPRE ao
+     abrir a festa: antes só lia se estivesse vazio, e o item marcado como
+     Refrig. no Cadastro com o app já aberto continuava aparecendo pra
+     separar em vez de ir pro Stand-by (Juliana, 12-03). Com cache já
+     preenchido abre na hora e atualiza a tela quando a releitura chega. */
+  const _recarregarCfgsSep = Promise.all([listarItemConfigs(), listarCategorias()])
+    .then(([cfgs, cats]) => {
+      const novo = {};
+      cfgs.forEach(c => { novo[c.nomeKey] = c; });
+      itemConfigsCache = novo;
       categoriasCache = cats;
-    } catch(e) { console.error('Erro ao carregar configs de item:', e); }
+      return true;
+    })
+    .catch(e => { console.error('Erro ao carregar configs de item:', e); return false; });
+  if (!Object.keys(itemConfigsCache).length) {
+    await _recarregarCfgsSep;
+  } else {
+    _recarregarCfgsSep.then(ok => {
+      if (ok && festaAtual?.id === id && festaAtual.status !== 'agendada'
+          && _telaVisivel() === 'tela-separacao') renderizarSeparacao(festaAtual);
+    });
   }
 
   unsubFesta = escutarFesta(id, festa => {
@@ -8634,7 +8647,10 @@ function agregarItensFestas(festas) {
 
 /* Retorna {diasRestantes, msg, tipo} se item está em stand-by, null se já liberado */
 function standByInfo(item, festaData) {
-  const cfg = buscarConfigItem(normalizarNomeItem(item.nome));
+  /* Mesmo casamento de nome da conferência (exato, nome do Cadastro,
+     parecido): só pela chave exata, item com nome um pouco diferente na
+     festa não achava o Refrig. do Cadastro e ia pra separar. */
+  const cfg = buscarConfigItemPorNome(item.nome);
   if (!cfg || !festaData) return null;
 
   const dataFesta = toDate(festaData);
