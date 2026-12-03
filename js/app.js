@@ -11309,23 +11309,36 @@ async function confirmarCompra() {
    disparadas em sequência rápida liam "festas existentes" antes de
    qualquer uma delas gravar, e cada uma criava sua própria festa pro
    mesmo contrato — daí cards duplicados. */
+/* Desempenho (12-03): rodava a cada navegação do CEO e baixava do servidor
+   TODAS as festas (106 festas, 2,4 MB) só pra conferir — deixava o sistema
+   lento e a gravação parecendo "sem internet". Agora: no máximo 1 vez a
+   cada 5 min, e só vai ao servidor se algum contrato futuro NÃO tiver festa
+   na lista que já está no aparelho (festa na lista local existe de fato;
+   o risco de duplicar era só o contrário — faltar festa na cópia local). */
 let _syncContratosEmAndamento = false;
-async function sincronizarFestasDeContratos() {
+let _syncContratosUltimo = 0;
+const _SYNC_CONTRATOS_INTERVALO_MS = 5 * 60 * 1000;
+async function sincronizarFestasDeContratos(forcar) {
   if (_syncContratosEmAndamento) return;
+  if (!forcar && Date.now() - _syncContratosUltimo < _SYNC_CONTRATOS_INTERVALO_MS) return;
   _syncContratosEmAndamento = true;
   try {
     const contratos = await buscarContratosGestao();
-    console.log('[syncContratos] contratos lidos do gestao:', contratos === null ? 'INDISPONÍVEL (null — projeto secundário não respondeu)' : contratos.length);
-    if (!contratos || !contratos.length) return;
+    if (!contratos || !contratos.length) {
+      console.log('[syncContratos] contratos lidos do gestao:', contratos === null ? 'INDISPONÍVEL (projeto secundário não respondeu)' : 0);
+      return;
+    }
 
     const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-    const futuros = contratos.filter(c => {
+    const todosFuturos = contratos.filter(c => {
       if (!c.data || c.status === 'cancelado') return false;
       const d = new Date(c.data + 'T12:00:00');
       return !isNaN(d) && d >= hoje;
     });
-    console.log('[syncContratos] futuros e não cancelados:', futuros.length, futuros.map(c => ({ id: c.id, nome: c.nomeEvento || c.nome, data: c.data, status: c.status })));
-    if (!futuros.length) return;
+    const locais = (!forcar && _festasCarregadas && todasFestasCache.length) ? todasFestasCache : null;
+    const futuros = locais ? todosFuturos.filter(c => !_festaJaExisteParaContrato(c, locais)) : todosFuturos;
+    if (!futuros.length) { _syncContratosUltimo = Date.now(); return; }
+    console.log('[syncContratos] contratos futuros a conferir no servidor:', futuros.length);
 
     /* Só com a lista do SERVIDOR. Com internet ruim a leitura caía na
        cópia do aparelho (incompleta) e cada contrato sem festa nela virava
@@ -11344,13 +11357,13 @@ async function sincronizarFestasDeContratos() {
       console.warn('[syncContratos] servidor devolveu 0 festas — suspeito, não cria nada');
       return;
     }
-    console.log('[syncContratos] festas já existentes aqui:', festasExistentes.length);
+    _syncContratosUltimo = Date.now();
 
     let criadas = 0;
     for (const c of futuros) {
       const jaExiste = _festaJaExisteParaContrato(c, festasExistentes);
-      console.log('[syncContratos] contrato', c.id, '"' + (c.nomeEvento || c.nome) + '"', c.data, jaExiste ? '→ já tem festa, pulando' : '→ vai criar festa nova');
       if (jaExiste) continue;
+      console.log('[syncContratos] criando festa do contrato', c.id, '"' + (c.nomeEvento || c.nome) + '"', c.data);
       const nomeEvento    = c.nomeEvento || c.nome || 'Evento';
       const convidadosNum = parseInt(c.convidados, 10);
       await salvarFesta({
@@ -11463,7 +11476,7 @@ async function _limpezaExecutar() {
     }
     toast(`${n} festa${n > 1 ? 's' : ''} excluída${n > 1 ? 's' : ''}. Ressincronizando...`, 'sucesso');
     _limpezaFestasAlvo = [];
-    await sincronizarFestasDeContratos();
+    await sincronizarFestasDeContratos(true);
     fecharModalLimpezaFestas();
   } catch (e) {
     console.error('Erro na limpeza de festas:', e);
