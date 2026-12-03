@@ -239,10 +239,93 @@ async function limparFestaLinkAtiva(uid) {
    FESTAS
 ════════════════════════════════════════ */
 
+/* ── Festas ao vivo x festas antigas (Juliana, 12-03) ──
+   Só as festas dos últimos FESTAS_AO_VIVO_DIAS dias e as futuras ficam
+   "ao vivo" (atualizam sozinhas). As antigas são lidas 1 vez por sessão
+   (no máximo a cada 30 min) e guardadas aqui — continuam aparecendo em
+   histórico, agenda e relatórios, só não são reatualizadas a cada marcação
+   de item. Quando ESTE aparelho altera/exclui uma festa antiga, só ela é
+   relida (_festaAntigaAtualizar). A festa aberta na tela usa escutarFesta
+   (documento próprio), que continua ao vivo sempre. */
+const FESTAS_AO_VIVO_DIAS = 10;
+const _festasAntigas = { mapa: null, carregadoEm: 0, promessa: null, ouvintes: new Set() };
+
+function _limiteFestasAoVivo() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - FESTAS_AO_VIVO_DIAS);
+  return d;
+}
+/* Festa com data gravada como data de verdade (Timestamp) e dentro da janela
+   ao vivo. Data em outro formato (texto antigo) nunca entra na consulta ao
+   vivo — fica sempre do lado das antigas, pra não sumir da lista. */
+function _festaNaJanelaAoVivo(f, limite) {
+  const v = f && f.data;
+  if (!v || typeof v.toDate !== 'function') return false;
+  return v.toDate() >= limite;
+}
+
+function _carregarFestasAntigas() {
+  const A = _festasAntigas;
+  if (A.promessa) return A.promessa;
+  if (A.mapa && Date.now() - A.carregadoEm < 30 * 60 * 1000) return Promise.resolve(A.mapa);
+  A.promessa = db.collection('festas').get().then(snap => {
+    const m = new Map();
+    snap.docs.forEach(d => m.set(d.id, { id: d.id, ...d.data() }));
+    A.mapa = m;
+    /* veio só da cópia do aparelho (internet ruim): pode estar incompleta,
+       então relê na próxima vez que precisar */
+    A.carregadoEm = snap.metadata.fromCache ? 0 : Date.now();
+    return m;
+  }).catch(e => {
+    console.error('Erro ao carregar festas antigas:', e);
+    if (!A.mapa) A.mapa = new Map();
+    return A.mapa;
+  }).finally(() => { A.promessa = null; });
+  return A.promessa;
+}
+
+/* Relê só esta festa se ela estiver na lista das antigas (chamado depois de
+   atualizarFesta/deletarFesta) e avisa as listas abertas */
+async function _festaAntigaAtualizar(id) {
+  const A = _festasAntigas;
+  if (!A.mapa || !A.mapa.has(id)) return;
+  try {
+    const d = await db.collection('festas').doc(id).get();
+    if (d.exists) A.mapa.set(id, { id: d.id, ...d.data() });
+    else A.mapa.delete(id);
+    A.ouvintes.forEach(fn => fn());
+  } catch (e) { console.error('Erro ao reler festa antiga:', e); }
+}
+
+/* Toda gravação em festas/<id> feita neste aparelho (update/set/delete, de
+   qualquer função) relê a festa se ela for uma das antigas — assim a lista
+   não fica com status velho depois de concluir um fechamento atrasado. */
+(function () {
+  const proto = firebase.firestore.DocumentReference.prototype;
+  ['update', 'set', 'delete'].forEach(m => {
+    const orig = proto[m];
+    proto[m] = function (...args) {
+      const p = orig.apply(this, args);
+      if (this.parent && this.parent.id === 'festas' && !this.parent.parent) {
+        const id = this.id;
+        Promise.resolve(p).then(() => _festaAntigaAtualizar(id), () => {});
+      }
+      return p;
+    };
+  });
+})();
+
 function escutarFestas(filtro, callback) {
+  /* Coordenador (filtro por etapa): lista já pequena, segue como era */
+  const porStatus = !!(filtro.status && filtro.status !== 'todas');
   let q = db.collection('festas');
-  if (filtro.status && filtro.status !== 'todas') {
+  let limite = null;
+  if (porStatus) {
     q = q.where('status', '==', filtro.status);
+  } else {
+    limite = _limiteFestasAoVivo();
+    q = q.where('data', '>=', firebase.firestore.Timestamp.fromDate(limite));
   }
   /* Desempenho (12-03): com separadores marcando item atrás de item, cada
      marcação fazia TODO aparelho aberto reconverter e redesenhar as 106
@@ -250,28 +333,50 @@ function escutarFestas(filtro, callback) {
      juntadas: no máximo 1 redesenho a cada 1,5s, sempre com o dado mais
      novo (a tela da festa aberta usa escutarFesta, que continua imediato). */
   const INTERVALO_MS = 1500;
-  let ultimoSnap = null, timer = null, ultimaEntrega = 0, ativo = true;
+  let vivos = null, vivosDoCache = false, timer = null, ultimaEntrega = 0, ativo = true;
   const entregar = () => {
     timer = null;
-    if (!ativo || !ultimoSnap) return;
-    const snap = ultimoSnap;
+    if (!ativo || vivos === null) return;
+    if (!porStatus && !_festasAntigas.mapa) return;   /* espera as antigas chegarem */
     ultimaEntrega = Date.now();
-    const festas = snap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => toDate(b.data) - toDate(a.data));
+    let festas = vivos;
+    if (!porStatus) {
+      const ids = new Set(vivos.map(f => f.id));
+      festas = vivos.slice();
+      _festasAntigas.mapa.forEach((f, id) => {
+        if (ids.has(id)) return;
+        /* na janela ao vivo mas fora da consulta = excluída ou mudou de data */
+        if (_festaNaJanelaAoVivo(f, limite)) return;
+        festas.push(f);
+      });
+    }
+    festas.sort((a, b) => toDate(b.data) - toDate(a.data));
     /* 2º argumento: true quando a lista veio só da cópia do aparelho e está
        vazia — ainda não dá pra dizer "nenhuma festa" (11-28: celular com
        internet ruim mostrava "Nenhuma festa cadastrada") */
-    callback(festas, snap.metadata.fromCache && festas.length === 0);
+    callback(festas, vivosDoCache && festas.length === 0);
   };
-  const unsub = q.onSnapshot(snap => {
-    ultimoSnap = snap;
-    if (timer) return;
+  const agendar = () => {
+    if (timer || !ativo) return;
     const espera = Math.max(0, INTERVALO_MS - (Date.now() - ultimaEntrega));
     if (espera === 0) entregar();
     else timer = setTimeout(entregar, espera);
+  };
+  const unsub = q.onSnapshot(snap => {
+    vivos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    vivosDoCache = snap.metadata.fromCache;
+    agendar();
   }, err => console.error('Firestore listener error:', err));
-  return () => { ativo = false; if (timer) clearTimeout(timer); unsub(); };
+  if (!porStatus) {
+    _festasAntigas.ouvintes.add(agendar);
+    _carregarFestasAntigas().then(agendar);
+  }
+  return () => {
+    ativo = false;
+    if (timer) clearTimeout(timer);
+    _festasAntigas.ouvintes.delete(agendar);
+    unsub();
+  };
 }
 
 /* Todas as festas direto do servidor (nunca a cópia do aparelho, que pode
