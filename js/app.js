@@ -8487,11 +8487,28 @@ function buscarConfigItem(nomeKey) {
    palavra trocada, 1 letra errada — mesmo critério do Resolver Duplicados).
    Usado na conferência: sem isso, "Bar Backs" na festa não achava o
    "Bar Back" do Cadastro e o item aparecia mesmo desligado. */
+/* Lembra o resultado por nome enquanto o Cadastro (itemConfigsCache) for o
+   mesmo objeto: o Stand-by chama isto pra todo item de toda festa a cada
+   atualização, e a busca "parecido" percorre o Cadastro inteiro. */
+let _cfgPorNomeMemo = { base: null, mapa: new Map() };
 function buscarConfigItemPorNome(nomeItem) {
   const key = normalizarNomeItem(nomeItem);
   if (!key) return null;
   const direto = buscarConfigItem(key);
   if (direto) return direto;
+  if (_cfgPorNomeMemo.base !== itemConfigsCache) _cfgPorNomeMemo = { base: itemConfigsCache, mapa: new Map() };
+  /* guarda só a chave do achado e relê do Cadastro: um item editado (Refrig.
+     ligado) troca o objeto e a memória não pode devolver o antigo */
+  if (_cfgPorNomeMemo.mapa.has(key)) {
+    const k = _cfgPorNomeMemo.mapa.get(key);
+    if (k === null) return null;
+    if (itemConfigsCache[k]) return itemConfigsCache[k];
+  }
+  const achado = _buscarConfigParecido(key);
+  _cfgPorNomeMemo.mapa.set(key, achado ? (achado.nomeKey || null) : null);
+  return achado;
+}
+function _buscarConfigParecido(key) {
   const todos = Object.values(itemConfigsCache);
   const porNome = todos.find(c => normalizarNomeItem(c.nome) === key);
   if (porNome) return porNome;

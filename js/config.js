@@ -47,7 +47,8 @@ db.enablePersistence({ synchronizeTabs: true })
   function naoTravar(p) {
     let liberado = false;
     /* início de cada gravação ainda não confirmada pelo servidor — o aviso
-       só conta as que passaram de 2,5s (gravação normal some antes disso) */
+       só conta as que passaram de 8s (12-03: com 2,5s aparecia "aguardando
+       internet" com internet boa, só por uma gravação mais demorada) */
     const pend = window._gravacoesEmAberto = window._gravacoesEmAberto || new Map();
     const chave = {};
     pend.set(chave, Date.now());
@@ -56,7 +57,7 @@ db.enablePersistence({ synchronizeTabs: true })
       if (typeof window._atualizarAvisoPendentes === 'function') window._atualizarAvisoPendentes();
     };
     p.then(fim, fim);
-    setTimeout(() => { if (typeof window._atualizarAvisoPendentes === 'function') window._atualizarAvisoPendentes(); }, 2500);
+    setTimeout(() => { if (typeof window._atualizarAvisoPendentes === 'function') window._atualizarAvisoPendentes(); }, 8100);
     p.catch(e => {
       if (!liberado) return;  /* erro antes de liberar: quem chamou já recebe */
       console.error('Gravação recusada pelo servidor:', e);
@@ -121,7 +122,7 @@ db.enablePersistence({ synchronizeTabs: true })
       document.body.appendChild(el);
     }
     const agora = Date.now();
-    const n = [...(window._gravacoesEmAberto || new Map()).values()].filter(t => agora - t > 2400).length;
+    const n = [...(window._gravacoesEmAberto || new Map()).values()].filter(t => agora - t > 8000).length;
     const pendente = n > 0 || anterioresPendentes;
     const offline = navigator.onLine === false;
     if (!offline && !pendente) {
