@@ -8693,7 +8693,7 @@ function standByInfo(item, festaData) {
   /* Refrigerado: bloqueia N dias antes conforme cadastro */
   if (!cfg.refrigerado) return null;
 
-  const diasAntes = cfg.diasAntesEvento ?? 1;
+  const diasAntes = cfg.diasAntesEvento ?? 0;  /* sem valor salvo: só no dia do evento */
   const dataLibera = new Date(dataFesta);
   dataLibera.setDate(dataLibera.getDate() - diasAntes);
   dataLibera.setHours(0, 0, 0, 0);
@@ -12962,7 +12962,7 @@ async function abrirFormItemConfig(id, nomePreenchido) {
     document.getElementById('ic-ordem').value   = (cfg?.ordemSeparacao && cfg.ordemSeparacao !== 999) ? cfg.ordemSeparacao : '';
     document.getElementById('ic-unidade').value = cfg?.unidade || 'un';
     document.getElementById('ic-un-embalagem').value = cfg?.unidadesPorEmbalagem != null ? cfg.unidadesPorEmbalagem : '';
-    document.getElementById('ic-dias-antes').value = cfg?.diasAntesEvento ?? 1;
+    document.getElementById('ic-dias-antes').value = cfg?.diasAntesEvento ?? (cfg?.refrigerado ? 0 : 1);
     document.getElementById('ic-refrigerado').checked    = !!cfg?.refrigerado;
     document.getElementById('ic-producao').checked        = !!cfg?.eProducao;
     document.getElementById('ic-separacao').checked       = cfg?.exibirSeparacao !== false;
@@ -13070,7 +13070,12 @@ function toggleStandByForm() {
   const section = document.getElementById('ic-standby-config');
   if (section) section.classList.toggle('hidden', !refrig && !prod);
 }
-function toggleRefrigeradoForm(checked) { toggleStandByForm(); }
+/* Refrigerado fica em Stand-by até o dia do evento (0 dias) — Juliana,
+   12-03. Ao ligar o Refrig. o campo já vem 0; ela muda se quiser. */
+function toggleRefrigeradoForm(checked) {
+  if (checked) { const d = document.getElementById('ic-dias-antes'); if (d) d.value = 0; }
+  toggleStandByForm();
+}
 
 async function salvarItemConfig() {
   const nome = document.getElementById('ic-nome').value.trim();
