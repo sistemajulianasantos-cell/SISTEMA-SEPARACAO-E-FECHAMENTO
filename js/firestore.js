@@ -244,7 +244,18 @@ function escutarFestas(filtro, callback) {
   if (filtro.status && filtro.status !== 'todas') {
     q = q.where('status', '==', filtro.status);
   }
-  return q.onSnapshot(snap => {
+  /* Desempenho (12-03): com separadores marcando item atrás de item, cada
+     marcação fazia TODO aparelho aberto reconverter e redesenhar as 106
+     festas (2,4 MB). Agora a 1ª lista vai na hora e as seguintes são
+     juntadas: no máximo 1 redesenho a cada 1,5s, sempre com o dado mais
+     novo (a tela da festa aberta usa escutarFesta, que continua imediato). */
+  const INTERVALO_MS = 1500;
+  let ultimoSnap = null, timer = null, ultimaEntrega = 0, ativo = true;
+  const entregar = () => {
+    timer = null;
+    if (!ativo || !ultimoSnap) return;
+    const snap = ultimoSnap;
+    ultimaEntrega = Date.now();
     const festas = snap.docs
       .map(d => ({ id: d.id, ...d.data() }))
       .sort((a, b) => toDate(b.data) - toDate(a.data));
@@ -252,7 +263,15 @@ function escutarFestas(filtro, callback) {
        vazia — ainda não dá pra dizer "nenhuma festa" (11-28: celular com
        internet ruim mostrava "Nenhuma festa cadastrada") */
     callback(festas, snap.metadata.fromCache && festas.length === 0);
+  };
+  const unsub = q.onSnapshot(snap => {
+    ultimoSnap = snap;
+    if (timer) return;
+    const espera = Math.max(0, INTERVALO_MS - (Date.now() - ultimaEntrega));
+    if (espera === 0) entregar();
+    else timer = setTimeout(entregar, espera);
   }, err => console.error('Firestore listener error:', err));
+  return () => { ativo = false; if (timer) clearTimeout(timer); unsub(); };
 }
 
 /* Todas as festas direto do servidor (nunca a cópia do aparelho, que pode
