@@ -31,6 +31,16 @@
     form-action 'self';
   ">
   <title>Romero Coquetéis — Sistema</title>
+  <script>
+    /* Diagnóstico (12-03): o Chrome esconde o endereço bloqueado pela
+       política de segurança ("Connecting to <URL> violates..."). Isto
+       escreve o endereço por extenso no Console. Se o erro aparecer SEM
+       a linha [CSP bloqueou], quem tentou conectar foi o próprio DevTools
+       (mapas de código), não o sistema — inofensivo. */
+    document.addEventListener('securitypolicyviolation', function (e) {
+      console.warn('[CSP bloqueou]', e.violatedDirective, e.blockedURI, e.sourceFile ? ('(origem: ' + e.sourceFile + ':' + e.lineNumber + ')') : '');
+    });
+  </script>
   <link rel="stylesheet" href="css/styles.css?v=57">
 </head>
 <body>
@@ -1944,7 +1954,7 @@
 
   <script src="js/config.js?v=7"></script>
   <script src="js/firestore.js?v=69"></script>
-  <script src="js/app.js?v=207"></script>
+  <script src="js/app.js?v=208"></script>
   <script src="js/catalogo.js?v=2"></script>
 </body>
 </html>
