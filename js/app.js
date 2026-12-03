@@ -11335,6 +11335,13 @@ async function sincronizarFestasDeContratos(forcar) {
       const d = new Date(c.data + 'T12:00:00');
       return !isNaN(d) && d >= hoje;
     });
+    /* Na abertura do sistema isto roda antes da lista de festas chegar —
+       espera até 10s por ela, senão cairia sempre no servidor (12-03). */
+    if (!forcar) {
+      for (let i = 0; i < 20 && !(_festasCarregadas && todasFestasCache.length); i++) {
+        await new Promise(r => setTimeout(r, 500));
+      }
+    }
     const locais = (!forcar && _festasCarregadas && todasFestasCache.length) ? todasFestasCache : null;
     const futuros = locais ? todosFuturos.filter(c => !_festaJaExisteParaContrato(c, locais)) : todosFuturos;
     if (!futuros.length) { _syncContratosUltimo = Date.now(); return; }
