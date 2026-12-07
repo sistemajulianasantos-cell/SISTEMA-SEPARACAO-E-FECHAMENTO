@@ -1503,7 +1503,9 @@ async function doLogin() {
 
   } catch (e) {
     console.error(e);
-    erro.textContent = 'Erro de conexão. Tente novamente.';
+    erro.textContent = e.code === 'usuario/bloqueado'
+      ? 'Seu acesso está bloqueado. Fale com a administração.'
+      : 'Erro de conexão. Tente novamente.';
     erro.classList.remove('hidden');
   } finally {
     btn.disabled    = false;
@@ -7143,13 +7145,15 @@ function renderizarListaUsuarios() {
   if (!lista.length) { el.innerHTML = estadoVazio('Nenhum usuário encontrado.'); return; }
   el.innerHTML = lista.map(u => {
     const rolesTexto = (u.roles || [u.role]).map(r => ROLE_LABELS[r] || r).join(', ');
+    const bloqueado  = u.ativo === false;
     return `
-      <div class="usuario-row">
+      <div class="usuario-row"${bloqueado ? ' style="opacity:.6"' : ''}>
         <div class="usuario-info">
-          <div class="usuario-nome">${_escHtml(u.nome)}</div>
+          <div class="usuario-nome">${_escHtml(u.nome)}${bloqueado ? ' <span style="font-size:12px;color:var(--vermelho)">(bloqueado)</span>' : ''}</div>
           <div class="usuario-role">${_escHtml(rolesTexto)}</div>
         </div>
         <div class="usuario-acoes">
+          <button class="btn-secundario" onclick="abrirFormUsuario('${u.id}')">Editar</button>
           ${u.id !== usuarioAtual.id
             ? `<button class="btn-perigo" onclick="confirmarDeletarUsuario('${u.id}','${_esc(u.nome)}')">Remover</button>`
             : '<span style="font-size:12px;color:var(--cinza-400)">Você</span>'
@@ -7173,15 +7177,74 @@ async function carregarUsuarios() {
   } catch(e) { el.innerHTML = estadoVazio('Erro ao carregar.'); }
 }
 
-function abrirFormUsuario() {
-  document.getElementById('fu-nome').value     = '';
+/* Usuário em edição (null = cadastro novo). */
+let _usuarioEditando = null;
+
+function abrirFormUsuario(id) {
+  const u = id ? _usuariosCache.find(x => x.id === id) : null;
+  _usuarioEditando = u || null;
+  const roles = u ? (u.roles || [u.role]) : [];
+
+  document.getElementById('fu-nome').value     = u ? u.nome : '';
   document.getElementById('fu-senha').value    = '';
   document.getElementById('fu-confirma').value = '';
-  document.querySelectorAll('input[name="fu-roles"]').forEach(cb => cb.checked = false);
-  document.getElementById('form-usuario-titulo').textContent = 'Novo Usuário';
+  document.querySelectorAll('input[name="fu-roles"]').forEach(cb => cb.checked = roles.includes(cb.value));
+  document.getElementById('fu-ativo').checked  = !u || u.ativo !== false;
+  document.getElementById('fu-ativo-grupo').classList.toggle('hidden', !u);
+  document.getElementById('fu-senha-aviso').classList.toggle('hidden', !u);
+  document.getElementById('fu-senha-label').textContent    = u ? 'Nova senha' : 'Senha *';
+  document.getElementById('fu-confirma-label').textContent = u ? 'Confirmar nova senha' : 'Confirmar senha *';
+  const titulo = u ? 'Editar Usuário' : 'Novo Usuário';
+  document.getElementById('form-usuario-titulo').textContent = titulo;
 
   historico.push('tela-form-usuario');
-  mostrarTela('tela-form-usuario', 'Novo Usuário');
+  mostrarTela('tela-form-usuario', titulo);
+}
+
+function _voltarParaListaUsuarios() {
+  setTimeout(() => {
+    historico.pop();
+    mostrarTela('tela-usuarios', 'Usuários');
+    carregarUsuarios();
+  }, 1000);
+}
+
+async function _salvarEdicaoUsuario(u, nome, roles, senha, confirma) {
+  const ativo   = document.getElementById('fu-ativo').checked;
+  const ehVoce  = u.id === usuarioAtual.id;
+
+  if (senha || confirma) {
+    if (senha.length < 6)   return toast('Senha deve ter ao menos 6 caracteres.', 'erro');
+    if (senha !== confirma) return toast('As senhas nao coincidem.', 'erro');
+  }
+  if (ehVoce && !ativo)              return toast('Voce nao pode bloquear o seu proprio acesso.', 'erro');
+  if (ehVoce && !roles.includes('ceo')) return toast('Voce nao pode tirar o seu proprio acesso de CEO / Administrador.', 'erro');
+  if (ehVoce && senha) return toast('Para trocar a sua propria senha use o botao "Senha" no topo.', 'erro');
+
+  if (normalizarNomeUsuario(nome) !== normalizarNomeUsuario(u.nome)) {
+    const outro = _usuariosCache.find(x => x.id !== u.id && normalizarNomeUsuario(x.nome) === normalizarNomeUsuario(nome));
+    if (outro) return toast('Ja existe um usuario com esse nome.', 'erro');
+  }
+
+  try {
+    await atualizarAcessoUsuario(u, { nome, roles, ativo });
+    if (senha) {
+      const role = roles.includes('ceo') ? 'ceo' : roles.includes('coordenador') ? 'coordenador' : 'separador';
+      const atualizado = { ...u, nome, nomeKey: normalizarNomeUsuario(nome), roles, role, ativo,
+        authEmail: nome !== u.nome ? emailAuthDoUsuario(u) : u.authEmail };
+      if (!atualizado.authEmail) delete atualizado.authEmail;
+      await redefinirSenhaUsuario(atualizado, senha);
+    }
+    if (ehVoce) {
+      usuarioAtual = { ...usuarioAtual, nome, roles };
+      document.getElementById('header-usuario').textContent = nome;
+    }
+    toast(senha ? `Acesso e senha de "${nome}" atualizados.` : `Acesso de "${nome}" atualizado.`, 'sucesso');
+    _voltarParaListaUsuarios();
+  } catch (e) {
+    console.error(e);
+    toast('Erro ao atualizar usuario.', 'erro');
+  }
 }
 
 async function salvarUsuario() {
@@ -7193,6 +7256,9 @@ async function salvarUsuario() {
 
   if (!nome)              return toast('Informe o nome.', 'erro');
   if (!roles.length)      return toast('Selecione ao menos uma funcao.', 'erro');
+
+  if (_usuarioEditando) return _salvarEdicaoUsuario(_usuarioEditando, nome, roles, senha, confirma);
+
   if (senha.length < 6)   return toast('Senha deve ter ao menos 6 caracteres.', 'erro');
   if (senha !== confirma) return toast('As senhas nao coincidem.', 'erro');
 

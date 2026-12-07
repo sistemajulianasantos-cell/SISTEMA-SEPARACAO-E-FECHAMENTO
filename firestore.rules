@@ -52,7 +52,11 @@ service cloud.firestore {
          equipe tiver entrado ao menos uma vez (nenhum documento com
          senhaHash restando), troque a linha abaixo para:
            allow list: if ehCeo();
-         e remova a exceção de sessão anônima com limite 1. */
+         e remova a exceção de sessão anônima com limite 1.
+         ATENÇÃO (12-07): o login de quem teve a senha redefinida pela
+         administração ou o nome alterado (campo authEmail) também usa
+         essa consulta (por nomeKey, limite 1). Não restringir sem antes
+         mudar _autenticarPorAuthEmail em js/firestore.js. */
       allow list: if ehCeo() || (autenticado() && request.query.limit <= 1);
 
       /* Criação: a própria pessoa criando seu perfil logo após a conta

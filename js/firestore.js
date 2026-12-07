@@ -135,27 +135,111 @@ async function buscarUsuarioPorNome(nome) {
   return { id: doc.id, ...doc.data() };
 }
 
+const CODIGOS_CREDENCIAL_INVALIDA = [
+  'auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential',
+  'auth/invalid-login-credentials',
+];
+
+/* Entra com um e-mail do Auth e lê o perfil. null = conta sem perfil
+   (ex.: conta antiga aposentada por uma redefinição de senha).
+   Perfil bloqueado pela administração → erro com code 'usuario/bloqueado'. */
+async function _entrarComEmail(email, senha) {
+  const cred = await firebase.auth().signInWithEmailAndPassword(email, _senhaFirebase(senha));
+  const doc  = await db.collection('usuarios').doc(cred.user.uid).get();
+  if (!doc.exists) { await firebase.auth().signOut(); return null; }
+  const usuario = { id: cred.user.uid, ...doc.data() };
+  if (usuario.ativo === false) {
+    await firebase.auth().signOut();
+    const err = new Error('Acesso bloqueado.');
+    err.code = 'usuario/bloqueado';
+    throw err;
+  }
+  if (!usuario.roles) usuario.roles = [usuario.role];
+  return usuario;
+}
+
 async function autenticarUsuario(nome, senha) {
-  const email = _emailDoUsuario(nome);
+  let usuario = null;
   try {
-    const cred  = await firebase.auth().signInWithEmailAndPassword(email, _senhaFirebase(senha));
-    const doc   = await db.collection('usuarios').doc(cred.user.uid).get();
-    if (!doc.exists) { await firebase.auth().signOut(); return null; }
-    const usuario = { id: cred.user.uid, ...doc.data() };
-    if (!usuario.roles) usuario.roles = [usuario.role];
-    return usuario;
+    usuario = await _entrarComEmail(_emailDoUsuario(nome), senha);
   } catch (e) {
-    const CODIGOS_CREDENCIAL_INVALIDA = [
-      'auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential',
-      'auth/invalid-login-credentials',
-    ];
-    if (CODIGOS_CREDENCIAL_INVALIDA.includes(e.code)) {
-      /* Pode ser uma conta ainda não migrada do esquema antigo (hash no
-         Firestore) — tenta validar por ali e, se bater, migra na hora. */
-      return autenticarUsuarioLegado(nome, senha);
-    }
+    if (!CODIGOS_CREDENCIAL_INVALIDA.includes(e.code)) throw e;
+  }
+  if (usuario) return usuario;
+
+  /* Conta com login próprio (authEmail): a senha foi redefinida pela
+     administração ou o nome foi alterado — o e-mail do Auth deixou de ser
+     o derivado do nome digitado. */
+  const viaAlias = await _autenticarPorAuthEmail(nome, senha);
+  if (viaAlias) return viaAlias;
+
+  /* Pode ser uma conta ainda não migrada do esquema antigo (hash no
+     Firestore) — tenta validar por ali e, se bater, migra na hora. */
+  return autenticarUsuarioLegado(nome, senha);
+}
+
+async function _autenticarPorAuthEmail(nome, senha) {
+  if (!firebase.auth().currentUser) await firebase.auth().signInAnonymously();
+  const snap = await db.collection('usuarios')
+    .where('nomeKey', '==', normalizarNomeUsuario(nome))
+    .limit(1)
+    .get();
+  if (snap.empty) return null;
+  const authEmail = snap.docs[0].data().authEmail;
+  if (!authEmail || authEmail === _emailDoUsuario(nome)) return null;
+  try {
+    return await _entrarComEmail(authEmail, senha);
+  } catch (e) {
+    if (CODIGOS_CREDENCIAL_INVALIDA.includes(e.code)) return null;
     throw e;
   }
+}
+
+/* E-mail do Auth com que a pessoa entra hoje. */
+function emailAuthDoUsuario(usuario) {
+  return usuario.authEmail || _emailDoUsuario(usuario.nome);
+}
+
+/* CEO altera nome, funções e se o acesso está liberado. Ao mudar o nome,
+   o e-mail do Auth continua o mesmo — fica guardado em authEmail para o
+   login pelo nome novo achar a conta. */
+async function atualizarAcessoUsuario(usuario, { nome, roles, ativo }) {
+  const role = roles.includes('ceo') ? 'ceo'
+    : roles.includes('coordenador') ? 'coordenador' : 'separador';
+  const dados = { roles, role, ativo, atualizadoEm: TS() };
+  if (nome && nome !== usuario.nome) {
+    dados.authEmail = emailAuthDoUsuario(usuario);
+    dados.nome      = nome;
+    dados.nomeKey   = normalizarNomeUsuario(nome);
+  }
+  await db.collection('usuarios').doc(usuario.id).update(dados);
+}
+
+/* CEO define uma senha nova para outra pessoa. Sem servidor, o Firebase
+   não deixa trocar a senha de outra conta; então criamos uma conta nova
+   no Auth (e-mail próprio, guardado em authEmail), copiamos o perfil para
+   ela e apagamos o perfil antigo. A conta antiga fica sem perfil e deixa
+   de entrar no app. Devolve o id novo. */
+async function redefinirSenhaUsuario(usuario, novaSenha) {
+  const base  = normalizarNomeUsuario(usuario.nome) || 'usuario';
+  const email = `${base}.r${Date.now().toString(36)}@${AUTH_DOMINIO_USUARIO}`;
+
+  const appSec = _appSecundario();
+  const cred   = await appSec.auth().createUserWithEmailAndPassword(email, _senhaFirebase(novaSenha));
+  const uid    = cred.user.uid;
+
+  const { id, ...perfil } = usuario;
+  if (!perfil.criadoEm) delete perfil.criadoEm;
+  await appSec.firestore().collection('usuarios').doc(uid).set({
+    ...perfil,
+    authEmail:         email,
+    senhaRedefinidaEm: TS(),
+    festaLinkAtivaId:  null,
+  });
+  await appSec.auth().signOut();
+
+  await db.collection('usuarios').doc(id).delete();
+  return uid;
 }
 
 async function autenticarUsuarioLegado(nome, senha) {
