@@ -355,6 +355,7 @@
   <div id="tela-agenda-meses" class="tela hidden">
     <div class="container">
       <button class="agenda-ver-todas" onclick="irAgendaTodas()">Ver Todas as Festas &#8250;</button>
+      <button class="agenda-ver-todas" onclick="buscarContratosNovosAgora(this)">Buscar contratos novos</button>
       <div id="agenda-meses-conteudo" class="agenda-meses-grid"></div>
     </div>
   </div>
@@ -362,6 +363,7 @@
   <!-- ══════════ TELA: AGENDA — DATAS DO MÊS ══════════ -->
   <div id="tela-agenda-datas" class="tela hidden">
     <div class="container">
+      <button class="agenda-ver-todas" onclick="buscarContratosNovosAgora(this)">Buscar contratos novos</button>
       <div id="agenda-datas-conteudo" class="agenda-datas-grid"></div>
     </div>
   </div>
@@ -1956,7 +1958,7 @@
 
   <script src="js/config.js?v=7"></script>
   <script src="js/firestore.js?v=72"></script>
-  <script src="js/app.js?v=214"></script>
+  <script src="js/app.js?v=215"></script>
   <script src="js/catalogo.js?v=4"></script>
 </body>
 </html>

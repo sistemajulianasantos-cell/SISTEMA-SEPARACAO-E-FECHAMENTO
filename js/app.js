@@ -11385,14 +11385,14 @@ let _syncContratosEmAndamento = false;
 let _syncContratosUltimo = 0;
 const _SYNC_CONTRATOS_INTERVALO_MS = 5 * 60 * 1000;
 async function sincronizarFestasDeContratos(forcar) {
-  if (_syncContratosEmAndamento) return;
-  if (!forcar && Date.now() - _syncContratosUltimo < _SYNC_CONTRATOS_INTERVALO_MS) return;
+  if (_syncContratosEmAndamento) return { status: 'ocupado' };
+  if (!forcar && Date.now() - _syncContratosUltimo < _SYNC_CONTRATOS_INTERVALO_MS) return { status: 'cedo' };
   _syncContratosEmAndamento = true;
   try {
     const contratos = await buscarContratosGestao();
     if (!contratos || !contratos.length) {
       console.log('[syncContratos] contratos lidos do gestao:', contratos === null ? 'INDISPONÍVEL (projeto secundário não respondeu)' : 0);
-      return;
+      return { status: contratos === null ? 'sem-gestao' : 'sem-contratos' };
     }
 
     const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
@@ -11410,7 +11410,7 @@ async function sincronizarFestasDeContratos(forcar) {
     }
     const locais = (!forcar && _festasCarregadas && todasFestasCache.length) ? todasFestasCache : null;
     const futuros = locais ? todosFuturos.filter(c => !_festaJaExisteParaContrato(c, locais)) : todosFuturos;
-    if (!futuros.length) { _syncContratosUltimo = Date.now(); return; }
+    if (!futuros.length) { _syncContratosUltimo = Date.now(); return { status: 'ok', criadas: 0, futuros: todosFuturos.length }; }
     console.log('[syncContratos] contratos futuros a conferir no servidor:', futuros.length);
 
     /* Só com a lista do SERVIDOR. Com internet ruim a leitura caía na
@@ -11424,18 +11424,20 @@ async function sincronizarFestasDeContratos(forcar) {
       ]);
     } catch (e) {
       console.warn('[syncContratos] lista de festas do servidor indisponível — não cria nada agora:', e);
-      return;
+      return { status: 'sem-servidor' };
     }
     if (!festasExistentes.length) {
       console.warn('[syncContratos] servidor devolveu 0 festas — suspeito, não cria nada');
-      return;
+      return { status: 'sem-servidor' };
     }
     _syncContratosUltimo = Date.now();
 
     let criadas = 0;
+    const nomesCriadas = [];
     for (const c of futuros) {
       const jaExiste = _festaJaExisteParaContrato(c, festasExistentes);
       if (jaExiste) continue;
+      nomesCriadas.push(c.nomeEvento || c.nome || 'Evento');
       console.log('[syncContratos] criando festa do contrato', c.id, '"' + (c.nomeEvento || c.nome) + '"', c.data);
       const nomeEvento    = c.nomeEvento || c.nome || 'Evento';
       const convidadosNum = parseInt(c.convidados, 10);
@@ -11460,8 +11462,10 @@ async function sincronizarFestasDeContratos(forcar) {
     if (criadas > 0) {
       toast(`${criadas} festa${criadas > 1 ? 's' : ''} criada${criadas > 1 ? 's' : ''} automaticamente a partir de Contratos.`, 'sucesso');
     }
+    return { status: 'ok', criadas, nomes: nomesCriadas, futuros: todosFuturos.length };
   } catch (e) {
     console.error('Erro ao sincronizar festas de contratos:', e);
+    return { status: 'erro', erro: e };
   } finally {
     _syncContratosEmAndamento = false;
   }
@@ -11470,6 +11474,32 @@ async function sincronizarFestasDeContratos(forcar) {
 /* Considera "já existe" por vínculo explícito (contratoOrigemId) OU por
    nome+data batendo com uma festa já cadastrada manualmente antes desta
    sincronização existir — evita duplicar histórico antigo. */
+/* Botão "Buscar contratos novos" (Agenda): força a busca agora, sem esperar
+   os 5 min, e diz o que aconteceu — antes, quando não conseguia ler o
+   Gestão, a festa simplesmente não aparecia, sem aviso nenhum (12-14). */
+async function buscarContratosNovosAgora(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Buscando...'; }
+  try {
+    const r = await sincronizarFestasDeContratos(true) || {};
+    if (r.status === 'ok') {
+      if (r.criadas) toast(r.criadas + ' festa(s) nova(s): ' + r.nomes.join(', '), 'sucesso');
+      else toast('Nenhum contrato novo — todos os ' + r.futuros + ' contratos de hoje em diante já têm festa aqui.', 'info');
+    } else if (r.status === 'sem-gestao') {
+      toast('Não consegui ler os contratos do Controle e Gestão (acesso negado ou sem internet). A festa não foi criada.', 'erro');
+    } else if (r.status === 'sem-servidor') {
+      toast('Sem conexão com o servidor agora — tente de novo em instantes.', 'erro');
+    } else if (r.status === 'ocupado') {
+      toast('Já está buscando — aguarde uns segundos.', 'info');
+    } else if (r.status === 'sem-contratos') {
+      toast('O Controle e Gestão não devolveu nenhum contrato.', 'erro');
+    } else {
+      toast('Erro ao buscar contratos: ' + ((r.erro && r.erro.message) || 'desconhecido'), 'erro');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Buscar contratos novos'; }
+  }
+}
+
 function _festaJaExisteParaContrato(contrato, festasExistentes) {
   if (festasExistentes.some(f => f.contratoOrigemId === contrato.id)) return true;
   const chaveContrato = _chaveMatchEvento(contrato.nomeEvento || contrato.nome, contrato.data);
