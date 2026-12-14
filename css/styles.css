@@ -3185,14 +3185,14 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
   .folha-assinaturas { grid-template-columns: 1fr; }
 }
 
-/* ══ CATÁLOGO (fichas de coquetéis lidas do controle-gestao-main, só consulta) ══ */
-.catalogo-filtros { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0 18px; }
+/* ══ CATÁLOGO (fichas de coquetéis lidas do controle-gestao-main, só consulta) ══
+   12-12: estilo pôster — card = nome + fotos passando; toque abre a descrição. */
+.catalogo-filtros { display: flex; gap: 10px; margin: 10px 0 18px; }
 .catalogo-busca {
   flex: 1;
-  min-width: 200px;
   width: auto;
   box-sizing: border-box;
-  padding: 9px 14px;
+  padding: 10px 14px;
   border: 1px solid var(--cinza-300);
   border-radius: var(--raio);
   font-size: 14px;
@@ -3204,62 +3204,134 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
 
 .catalogo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 18px;
+}
+@media (max-width: 520px) {
+  .catalogo-grid { grid-template-columns: 1fr 1fr; gap: 12px; }
+  .catalogo-card { padding: 10px 10px 12px; }
+  .catalogo-card-nome { font-size: 17px !important; min-height: 40px !important; }
 }
 .catalogo-card {
-  background: var(--branco);
   border-radius: var(--raio);
   box-shadow: var(--sombra);
-  overflow: hidden;
+  padding: 14px 14px 16px;
   display: flex;
   flex-direction: column;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease;
+  -webkit-tap-highlight-color: transparent;
 }
-.catalogo-card-cabecalho { padding: 16px 16px 10px; text-align: center; }
+.catalogo-card:hover  { transform: translateY(-2px); box-shadow: var(--sombra-md); }
+.catalogo-card:active { transform: scale(.98); }
 .catalogo-card-nome {
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 23px;
-  font-weight: 700;
-  color: var(--roxo-escuro);
-  line-height: 1.15;
-}
-.catalogo-card-variantes { font-size: 11px; color: var(--cinza-400); margin-top: 3px; }
-.catalogo-card-foto {
-  aspect-ratio: 4 / 5;
-  background: var(--cinza-100);
-  overflow: hidden;
+  font-size: 22px;
+  color: #2a2a2a;
+  line-height: 1.1;
+  text-align: center;
+  min-height: 50px;
   display: flex;
   align-items: center;
   justify-content: center;
+  margin-bottom: 10px;
+  letter-spacing: -.3px;
 }
-/* Fotos novas já saem gravadas na proporção 4:5 certinha (recorte feito no
-   Gestão Main, na hora do upload) — cover aqui é só rede de segurança pra
-   foto antiga que ainda não passou por lá. */
-.catalogo-card-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.catalogo-card-foto-vazia { font-size: 11px; color: var(--cinza-400); text-align: center; }
-.catalogo-card-corpo { padding: 14px 16px 16px; flex: 1; display: flex; flex-direction: column; }
-.catalogo-card-desc { font-size: 12px; font-style: italic; color: var(--cinza-500); margin-bottom: 10px; line-height: 1.4; }
-.catalogo-card-ingr-label {
+.catalogo-card-foto,
+.catalogo-det-foto {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  background: rgba(255,255,255,.35);
+  overflow: hidden;
+  border-radius: 6px;
+}
+.catalogo-slides { position: absolute; inset: 0; }
+/* Fotos novas já saem gravadas na proporção 4:5 (recorte feito no Gestão
+   Main, na hora do upload) — cover aqui é só rede de segurança. */
+.catalogo-slides img {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover; display: block;
+  opacity: 0;
+  transition: opacity .9s ease;
+}
+.catalogo-slides img.ativa { opacity: 1; }
+.catalogo-card-foto-vazia {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; color: var(--cinza-400);
+}
+.tem-foto > .catalogo-card-foto-vazia { display: none; }
+
+/* Janela com a descrição */
+.catalogo-detalhe-fundo {
+  position: fixed; inset: 0; z-index: 400;
+  background: rgba(0,0,0,.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  animation: catalogoFade .2s ease;
+}
+@keyframes catalogoFade { from { opacity: 0; } to { opacity: 1; } }
+.catalogo-detalhe {
+  position: relative;
+  width: 100%; max-width: 440px;
+  max-height: 100%;
+  overflow-y: auto;
+  border-radius: var(--raio);
+  box-shadow: var(--sombra-md);
+  padding: 22px 20px 20px;
+}
+.catalogo-detalhe-fechar {
+  position: absolute; top: 10px; right: 10px;
+  background: rgba(255,255,255,.7);
+  border: none; border-radius: 14px;
+  padding: 5px 12px;
+  font-size: 12px; color: var(--cinza-700);
+  cursor: pointer;
+}
+.catalogo-det-nome {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 32px;
+  color: #2a2a2a;
+  line-height: 1.05;
+  text-align: center;
+  letter-spacing: -.5px;
+  padding: 10px 40px 4px;
+}
+.catalogo-det-variantes { text-align: center; font-size: 12px; color: var(--cinza-500); margin-bottom: 4px; }
+.catalogo-det-foto { margin-top: 12px; cursor: pointer; }
+.catalogo-pontos { display: flex; justify-content: center; gap: 6px; min-height: 8px; margin: 10px 0 4px; }
+.catalogo-pontos span {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: rgba(0,0,0,.2); cursor: pointer;
+}
+.catalogo-pontos span.ativo { background: #2a2a2a; }
+.catalogo-det-corpo { margin-top: 6px; }
+.catalogo-det-desc { font-size: 14px; color: var(--cinza-700); line-height: 1.5; margin-bottom: 12px; }
+.catalogo-det-copo { font-size: 13px; color: var(--cinza-700); margin-bottom: 12px; }
+.catalogo-det-copo span,
+.catalogo-det-label {
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: .6px;
-  color: var(--cinza-400);
-  border-top: 1px solid var(--cinza-200);
-  padding-top: 8px;
-  margin-top: auto;
-  margin-bottom: 6px;
+  color: var(--cinza-500);
 }
-.catalogo-card-ingr {
+.catalogo-det-copo span { margin-right: 6px; }
+.catalogo-det-label { border-top: 1px solid rgba(0,0,0,.15); padding-top: 10px; margin-bottom: 6px; }
+.catalogo-det-ingr {
   columns: 2;
-  column-gap: 14px;
-  font-size: 12.5px;
-  color: var(--cinza-700);
-  line-height: 1.55;
+  column-gap: 16px;
+  font-size: 13px;
+  color: #2a2a2a;
+  line-height: 1.6;
 }
-.catalogo-card-ingr div { break-inside: avoid; }
-.catalogo-card-ingr strong { color: var(--cinza-900); }
-.catalogo-card-vazio { font-size: 12px; color: var(--cinza-400); }
+.catalogo-det-ingr div { break-inside: avoid; }
+.catalogo-det-ingr-med { color: var(--cinza-500); white-space: nowrap; }
+.catalogo-det-vazio { font-size: 12px; color: var(--cinza-500); }
+body.dark-mode .catalogo-card-nome,
+body.dark-mode .catalogo-det-nome,
+body.dark-mode .catalogo-det-ingr { color: #2a2a2a; }
 
 /* ── Foto do item na Separação (vem do Cadastro de Insumos da Gestão) ── */
 .item-sep-foto {

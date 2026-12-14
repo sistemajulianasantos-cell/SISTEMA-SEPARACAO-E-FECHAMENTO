@@ -651,9 +651,9 @@ function _telaVisivel() {
 }
 window.addEventListener('popstate', () => {
   /* foto ampliada / menu lateral abertos: o voltar só fecha eles */
-  const foto = document.querySelector('.foto-ampliada-fundo');
+  const foto = document.querySelector('.foto-ampliada-fundo, .catalogo-detalhe-fundo');
   if (foto || document.body.classList.contains('menu-lateral-aberto')) {
-    if (foto) foto.remove();
+    if (foto) { if (foto.classList.contains('catalogo-detalhe-fundo')) fecharDetalheCatalogo(); else foto.remove(); }
     fecharMenuLateral();
     _armarVoltarCelular(_telaVisivel());
     return;
