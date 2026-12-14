@@ -32,6 +32,8 @@ async function abrirCatalogo() {
   mostrarTela('tela-catalogo', 'Catálogo');
   const busca = document.getElementById('catalogo-busca');
   if (busca) busca.value = '';
+  const ordem = document.getElementById('catalogo-ordem');
+  if (ordem) ordem.value = 'az';
   await carregarCatalogo();
 }
 
@@ -90,6 +92,19 @@ function _catalogoFundo(f) {
   return CATALOGO_FUNDOS[h % CATALOGO_FUNDOS.length];
 }
 
+/* Quando entrou a foto mais nova do coquetel: f.fotoEm (foto principal,
+   gravado pelo Gestão Main desde 12-14) ou a hora que vai na chave das
+   extras (fichaFoto_<id>_<Date.now()>). Foto principal antiga não tem
+   data — esses ficam no fim, em A-Z. */
+function _catalogoFotoEm(f) {
+  let t = Number(f.fotoEm) || 0;
+  (Array.isArray(f.fotosExtras) ? f.fotosExtras : []).forEach(k => {
+    const m = /_(\d{12,})$/.exec(String(k));
+    if (m) t = Math.max(t, Number(m[1]));
+  });
+  return t;
+}
+
 /* Uma busca só: acha pelo nome do coquetel, variantes ou por um ingrediente. */
 function renderizarCatalogo() {
   const el = document.getElementById('catalogo-lista');
@@ -103,6 +118,10 @@ function renderizarCatalogo() {
       _catalogoIngredientes(f).map(i => normalizarNomeItem(i.nome)).join('_');
     return alvo.indexOf(termo) !== -1;
   });
+
+  if (document.getElementById('catalogo-ordem')?.value === 'recentes') {
+    lista.sort((a, b) => _catalogoFotoEm(b) - _catalogoFotoEm(a)); /* sort estável: empate segue A-Z */
+  }
 
   if (!lista.length) {
     el.innerHTML = estadoVazio(

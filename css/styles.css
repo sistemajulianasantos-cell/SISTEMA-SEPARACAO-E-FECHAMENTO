@@ -3199,6 +3199,15 @@ input:checked + .toggle-slider::before        { transform: translateX(22px); }
   color: var(--cinza-700);
   background: #fff;
 }
+.catalogo-ordem {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border: 1px solid var(--cinza-300);
+  border-radius: var(--raio);
+  font-size: 14px;
+  color: var(--cinza-700);
+  background: #fff;
+}
 .catalogo-busca:focus { outline: none; border-color: var(--roxo); box-shadow: 0 0 0 3px rgba(196,98,45,.15); }
 .catalogo-busca::placeholder { color: var(--cinza-400); }
 
