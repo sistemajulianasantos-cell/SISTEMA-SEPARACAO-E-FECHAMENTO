@@ -11462,7 +11462,19 @@ async function sincronizarFestasDeContratos(forcar) {
     if (criadas > 0) {
       toast(`${criadas} festa${criadas > 1 ? 's' : ''} criada${criadas > 1 ? 's' : ''} automaticamente a partir de Contratos.`, 'sucesso');
     }
-    return { status: 'ok', criadas, nomes: nomesCriadas, futuros: todosFuturos.length };
+    /* Contrato que "já tem festa", mas a festa está cancelada ou noutra
+       data — some da Agenda daquele dia sem aviso (12-14). */
+    const divergentes = [];
+    if (forcar) {
+      todosFuturos.forEach(c => {
+        const f = festasExistentes.find(x => x.contratoOrigemId === c.id) ||
+          festasExistentes.find(x => _chaveMatchEvento(x.nome, x.data) === _chaveMatchEvento(c.nomeEvento || c.nome, c.data));
+        if (!f || !f.id) return;
+        const dataFesta = normalizarData(f.data);
+        if (f.status === 'cancelada' || dataFesta !== c.data) divergentes.push({ c, f, dataFesta });
+      });
+    }
+    return { status: 'ok', criadas, nomes: nomesCriadas, futuros: todosFuturos.length, divergentes };
   } catch (e) {
     console.error('Erro ao sincronizar festas de contratos:', e);
     return { status: 'erro', erro: e };
@@ -11483,7 +11495,8 @@ async function buscarContratosNovosAgora(btn) {
     const r = await sincronizarFestasDeContratos(true) || {};
     if (r.status === 'ok') {
       if (r.criadas) toast(r.criadas + ' festa(s) nova(s): ' + r.nomes.join(', '), 'sucesso');
-      else toast('Nenhum contrato novo — todos os ' + r.futuros + ' contratos de hoje em diante já têm festa aqui.', 'info');
+      else if (!(r.divergentes && r.divergentes.length)) toast('Nenhum contrato novo — todos os ' + r.futuros + ' contratos de hoje em diante já têm festa aqui.', 'info');
+      if (r.divergentes && r.divergentes.length) _mostrarContratosDivergentes(r.divergentes);
     } else if (r.status === 'sem-gestao') {
       toast('Não consegui ler os contratos do Controle e Gestão (acesso negado ou sem internet). A festa não foi criada.', 'erro');
     } else if (r.status === 'sem-servidor') {
@@ -11498,6 +11511,29 @@ async function buscarContratosNovosAgora(btn) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Buscar contratos novos'; }
   }
+}
+
+function _mostrarContratosDivergentes(lista) {
+  const fmt = iso => iso ? iso.split('-').reverse().join('/') : '—';
+  const esc = s => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  document.getElementById('modal-contratos-diverg')?.remove();
+  const div = document.createElement('div');
+  div.id = 'modal-contratos-diverg';
+  div.className = 'modal-overlay';
+  div.onclick = () => div.remove();
+  div.innerHTML = '<div class="modal-box" onclick="event.stopPropagation()" style="max-width:560px;width:95%">' +
+    '<div class="modal-titulo">Contratos com festa fora do lugar</div>' +
+    '<div style="font-size:13px;color:#6B7280;margin:8px 0 12px">Estes contratos já têm festa aqui, por isso não foi criada outra — mas a festa está cancelada ou em outra data, e não aparece no dia do contrato.</div>' +
+    lista.map(({ c, f, dataFesta }) =>
+      '<div style="border:1px solid var(--borda,#ddd);border-radius:8px;padding:10px;margin-bottom:8px;font-size:13px">' +
+        '<strong>' + esc(c.nomeEvento || c.nome) + '</strong><br>' +
+        'Contrato: ' + fmt(c.data) + '<br>' +
+        'Festa aqui: "' + esc(f.nome) + '" em ' + fmt(dataFesta) + (f.status === 'cancelada' ? ' — <strong>CANCELADA</strong>' : '') +
+        '<div style="margin-top:6px"><button class="btn-secundario" onclick="document.getElementById(\'modal-contratos-diverg\').remove();abrirDetalheFesta(\'' + f.id + '\')">Abrir festa</button></div>' +
+      '</div>').join('') +
+    '<div class="modal-acoes" style="margin-top:12px"><button class="btn-secundario" onclick="document.getElementById(\'modal-contratos-diverg\').remove()">Fechar</button></div>' +
+  '</div>';
+  document.body.appendChild(div);
 }
 
 function _festaJaExisteParaContrato(contrato, festasExistentes) {
