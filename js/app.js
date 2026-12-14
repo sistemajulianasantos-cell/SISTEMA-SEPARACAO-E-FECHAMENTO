@@ -700,6 +700,15 @@ function goBack() {
          o listener da festa ficou "preso" na tela anterior (ex.: Editar
          Festa), então o Detalhe fica mostrando dados antigos até isso
          religar. Reabre o listener já apontando pro render certo. */
+      /* Voltar da Folha de Fechamento/Conferência aberta pelo Galpão: religa
+         o listener do galpão (a folha parou os listeners). */
+      if (anterior === 'tela-galpao' && festaAtual?.id) {
+        pararListeners();
+        unsubFesta = escutarFesta(festaAtual.id, festa => {
+          festaAtual = festa;
+          renderizarGalpao(festa);
+        });
+      }
       if (anterior === 'tela-detalhe' && festaAtual?.id) {
         pararListeners();
         unsubFesta = escutarFesta(festaAtual.id, festa => {
@@ -5550,6 +5559,15 @@ async function compartilharFolhaFechamento(opts = {}) {
 }
 
 /* ── GALPÃO ── */
+/* Folhas da festa direto da Conferência do Galpão — festa em galpão abre
+   aqui, não no Detalhe, e o coordenador pode não ter mandado no grupo. */
+function abrirFolhasDoGalpao(qual) {
+  if (!festaAtual) return;
+  if (historico[historico.length - 1] !== 'tela-galpao') historico.push('tela-galpao');
+  if (qual === 'conferencia') abrirFolhaConferencia(festaAtual, true);
+  else abrirRelatorioRetorno(festaAtual, true);
+}
+
 function abrirGalpao(id) {
   pararListeners();
   fotosCache.galpao = [];
