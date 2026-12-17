@@ -15064,11 +15064,13 @@ async function renderizarFichasTecnicas() {
   try {
     const fichas = await listarFichasTecnicas();
     fichasTecnicasCache = fichas;
+    if (!Object.keys(itemConfigsCache).length) { try { (await listarItemConfigs()).forEach(c => { itemConfigsCache[c.nomeKey] = c; }); } catch (e) {} }
+    const painelSemFicha = _fichasPainelSemFicha(fichas);
     if (!fichas.length) {
-      el.innerHTML = estadoVazio('Nenhuma ficha técnica cadastrada. Clique em "+ Nova Ficha" para criar a primeira.');
+      el.innerHTML = painelSemFicha + estadoVazio('Nenhuma ficha técnica cadastrada. Clique em "+ Nova Ficha" para criar a primeira.');
       return;
     }
-    el.innerHTML = fichas.map(f => `
+    el.innerHTML = painelSemFicha + '<div style="font-size:12px;font-weight:700;color:var(--cinza-600);margin:4px 0 6px">Fichas cadastradas (' + fichas.length + ')</div>' + fichas.map(f => `
       <div class="config-item-row">
         <div class="config-item-info">
           <div class="config-item-nome">${_escHtml(f.nome)}</div>
@@ -15084,6 +15086,56 @@ async function renderizarFichasTecnicas() {
     console.error(e);
     el.innerHTML = estadoVazio('Erro ao carregar. Tente novamente.');
   }
+}
+
+/* Produções sem ficha (12-17): produto do Cadastro que parece produção interna
+   (pelo nome, ou de uma categoria escolhida) e ainda não tem Ficha Técnica —
+   sem ficha, a Lista de compras da Gestão não puxa os insumos dele. */
+const _FICHA_NOME_PRODUCAO = /\b(mix|pre[\s-]?mix|syrup|pure|espuma|cordial|calda|infusao|infusionad[oa]|shrub|batch)\b/;
+function _fichaSemFichaModo() { try { return localStorage.getItem('fichaSemFichaModo') || 'nome'; } catch (e) { return 'nome'; } }
+function fichaSemFichaTrocarModo(v) { try { localStorage.setItem('fichaSemFichaModo', v); } catch (e) {} renderizarFichasTecnicas(); }
+function _fichasPainelSemFicha(fichas) {
+  const configs = Object.values(itemConfigsCache || {});
+  if (!configs.length) return '';
+  const semAcento = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const comFicha = new Set();
+  (fichas || []).forEach(f => { if (f.nomeKey) comFicha.add(f.nomeKey); if (f.nome) comFicha.add(normalizarNomeItem(f.nome)); });
+  const modo = _fichaSemFichaModo();
+  const cats = [...new Set(configs.map(c => c.grupo).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const ehProducao = c => modo === 'nome' ? _FICHA_NOME_PRODUCAO.test(semAcento(c.nome)) : c.grupo === modo;
+  const faltam = configs
+    .filter(c => c.nome && ehProducao(c) && !comFicha.has(c.nomeKey) && !comFicha.has(normalizarNomeItem(c.nome)))
+    .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
+  const opt = (v, t) => `<option value="${_esc(v)}"${v === modo ? ' selected' : ''}>${_escHtml(t)}</option>`;
+  const linhas = faltam.map(c => `
+      <div class="config-item-row">
+        <div class="config-item-info">
+          <div class="config-item-nome">${_escHtml(c.nome)}</div>
+          <div class="config-item-meta">${_escHtml(c.grupo || 'Sem categoria')}${c.unidade ? ' · ' + _escHtml(c.unidade) : ''}</div>
+        </div>
+        <div class="config-item-acoes">
+          <button class="btn-icone" onclick="fichaCriarPara('${_esc(c.nomeKey)}')">Criar ficha</button>
+        </div>
+      </div>`).join('');
+  return `
+    <div style="border:1px solid var(--cinza-200);border-radius:10px;padding:12px;margin-bottom:16px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+        <strong style="font-size:13px">Produções sem ficha técnica (${faltam.length})</strong>
+        <select onchange="fichaSemFichaTrocarModo(this.value)" style="margin-left:auto;padding:6px 8px;border-radius:8px;border:1px solid var(--cinza-300);font-size:12px">
+          ${opt('nome', 'Pelo nome (Mix, Syrup, Purê, Espuma…)')}${cats.map(g => opt(g, 'Categoria: ' + g)).join('')}
+        </select>
+      </div>
+      <p class="form-hint" style="margin:0 0 8px">Sem ficha, a Lista de compras não sabe quais insumos comprar para produzir o item.</p>
+      ${faltam.length ? linhas : '<div style="font-size:12px;color:var(--cinza-500);padding:6px 0">Nenhuma — todos os itens deste filtro já têm ficha.</div>'}
+    </div>`;
+}
+async function fichaCriarPara(nomeKey) {
+  const cfg = Object.values(itemConfigsCache || {}).find(c => c.nomeKey === nomeKey);
+  await abrirFormFicha();
+  const el = document.getElementById('ficha-nome');
+  if (el && cfg) el.value = cfg.nome;
+  const un = document.getElementById('ficha-rendimento-un');
+  if (un && cfg && !un.value) un.value = cfg.unidade || 'un';
 }
 
 async function abrirFormFicha(id) {
