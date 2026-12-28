@@ -313,7 +313,7 @@ function abrirDetalheCatalogo(fichaId) {
       </div>
       <div id="catalogo-detalhe-slides-pontos" class="catalogo-pontos"></div>
       <div class="catalogo-det-corpo">
-        ${f.descricao ? `<div class="catalogo-det-desc">${_escHtml(f.descricao)}</div>` : ''}
+        ${(f.descricaoCatalogo || f.descricao) ? `<div class="catalogo-det-desc">${_escHtml(f.descricaoCatalogo || f.descricao)}</div>` : ''}
         ${f.copo ? `<div class="catalogo-det-copo"><span>Copo</span> ${_escHtml(f.copo)}</div>` : ''}
         <div class="catalogo-det-label">Ingredientes</div>
         <div class="catalogo-det-ingr">${ingrHtml}</div>
