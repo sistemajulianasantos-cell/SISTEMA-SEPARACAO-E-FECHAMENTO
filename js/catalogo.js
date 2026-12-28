@@ -50,7 +50,8 @@ async function carregarCatalogo() {
   const elAviso = document.getElementById('catalogo-status');
   if (elAviso) elAviso.classList.toggle('hidden', !indisponivel);
 
-  _catalogoFichasCache  = (fichas || []).slice().sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
+  // Coquetel pausado no Gestão (feito só para um cliente) não aparece (12-28).
+  _catalogoFichasCache  = (fichas || []).filter(f => !f.pausado).sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
   _catalogoInsumosCache = insumos || [];
   _catalogoFotoCache     = {};
   _catalogoCopoFotoCache = {};
