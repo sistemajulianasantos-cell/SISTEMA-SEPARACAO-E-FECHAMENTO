@@ -31,7 +31,7 @@
     form-action 'self';
   ">
   <title>Romero Coquetéis — Sistema</title>
-  <link rel="stylesheet" href="css/styles.css?v=59">
+  <link rel="stylesheet" href="css/styles.css?v=60">
 </head>
 <body>
 
@@ -266,6 +266,13 @@
           <option value="az">A-Z</option>
           <option value="recentes">Últimas fotos</option>
         </select>
+      </div>
+      <!-- Filtros de evento e sabor (12-28): vêm de ficha.eventos/ficha.sabores do Gestão -->
+      <div class="catalogo-filtros2">
+        <select id="catalogo-evento" class="catalogo-ordem" onchange="filtrarCatalogo()" title="Tipo de evento">
+          <option value="">Todos os eventos</option>
+        </select>
+        <div id="catalogo-sabores" class="catalogo-sabores"></div>
       </div>
       <div id="catalogo-status" class="equipe-status-gestao hidden">
         Não foi possível carregar o catálogo agora. Tente novamente em instantes.
@@ -1961,7 +1968,7 @@
   <script src="js/config.js?v=7"></script>
   <script src="js/firestore.js?v=72"></script>
   <script src="js/app.js?v=218"></script>
-  <script src="js/catalogo.js?v=6"></script>
+  <script src="js/catalogo.js?v=7"></script>
 </body>
 </html>
 <!-- Sincronizado com GitHub - Juliana -->

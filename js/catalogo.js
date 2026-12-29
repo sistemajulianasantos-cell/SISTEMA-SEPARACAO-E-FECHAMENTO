@@ -58,8 +58,46 @@ async function carregarCatalogo() {
   _catalogoFotos         = {};
   _catalogoExtrasPedidos = {};
 
+  _catalogoMontarFiltros();
   renderizarCatalogo();
   _catalogoIniciarTimer();
+}
+
+/* ── Filtros de evento e sabor (12-28) ──
+   Classificação feita na ficha do Gestão (Regras e Cálculos → Fichas):
+   f.sabores (perfil de sabor) e f.eventos (nomes do Cadastro de Tipos de
+   Evento). Só aparecem as opções que algum coquetel tem. */
+const CATALOGO_SABORES = ['Cítrico', 'Adocicado', 'Amargo', 'Frutado', 'Refrescante', 'Herbal', 'Picante', 'Cremoso', 'Forte', 'Sem álcool'];
+let _catalogoSabor = '';
+
+function _catalogoMontarFiltros() {
+  const sab = {}, ev = {};
+  _catalogoFichasCache.forEach(f => {
+    (f.sabores || []).forEach(s => { sab[s] = 1; });
+    (f.eventos || []).forEach(e => { ev[e] = 1; });
+  });
+  const sel = document.getElementById('catalogo-evento');
+  if (sel) {
+    const atual = sel.value;
+    const nomes = Object.keys(ev).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    sel.innerHTML = '<option value="">Todos os eventos</option>' +
+      nomes.map(n => `<option value="${_escHtml(n)}"${n === atual ? ' selected' : ''}>${_escHtml(n)}</option>`).join('');
+    sel.style.display = nomes.length ? '' : 'none';
+  }
+  const lista = CATALOGO_SABORES.filter(s => sab[s]).concat(Object.keys(sab).filter(s => CATALOGO_SABORES.indexOf(s) === -1));
+  if (_catalogoSabor && lista.indexOf(_catalogoSabor) === -1) _catalogoSabor = '';
+  const box = document.getElementById('catalogo-sabores');
+  if (box) {
+    box.innerHTML = lista.length
+      ? [''].concat(lista).map(s => `<button type="button" class="catalogo-sabor${s === _catalogoSabor ? ' ativo' : ''}" onclick="escolherSaborCatalogo(this.dataset.s)" data-s="${_escHtml(s)}">${s ? _escHtml(s) : 'Todos os sabores'}</button>`).join('')
+      : '';
+  }
+}
+
+function escolherSaborCatalogo(s) {
+  _catalogoSabor = s || '';
+  document.querySelectorAll('#catalogo-sabores .catalogo-sabor').forEach(b => b.classList.toggle('ativo', (b.dataset.s || '') === _catalogoSabor));
+  renderizarCatalogo();
 }
 
 function filtrarCatalogo() {
@@ -113,7 +151,10 @@ function renderizarCatalogo() {
 
   const termo = normalizarNomeItem(document.getElementById('catalogo-busca')?.value || '');
 
+  const evento = document.getElementById('catalogo-evento')?.value || '';
   const lista = _catalogoFichasCache.filter(f => {
+    if (evento && (f.eventos || []).indexOf(evento) === -1) return false;
+    if (_catalogoSabor && (f.sabores || []).indexOf(_catalogoSabor) === -1) return false;
     if (!termo) return true;
     const alvo = normalizarNomeItem(f.nome) + '_' + normalizarNomeItem(f.variantes || '') + '_' +
       _catalogoIngredientes(f).map(i => normalizarNomeItem(i.nome)).join('_');
@@ -127,7 +168,7 @@ function renderizarCatalogo() {
   if (!lista.length) {
     el.innerHTML = estadoVazio(
       _catalogoFichasCache.length
-        ? 'Nenhum coquetel encontrado com essa busca.'
+        ? 'Nenhum coquetel encontrado com esses filtros.'
         : 'Nenhum coquetel cadastrado ainda no Gestão.'
     );
     return;
@@ -315,6 +356,7 @@ function abrirDetalheCatalogo(fichaId) {
       <div id="catalogo-detalhe-slides-pontos" class="catalogo-pontos"></div>
       <div class="catalogo-det-corpo">
         ${(f.descricaoCatalogo || f.descricao) ? `<div class="catalogo-det-desc">${_escHtml(f.descricaoCatalogo || f.descricao)}</div>` : ''}
+        ${(f.sabores || []).length ? `<div class="catalogo-det-copo"><span>Sabor</span> ${_escHtml(f.sabores.join(', '))}</div>` : ''}
         ${f.copo ? `<div class="catalogo-det-copo"><span>Copo</span> ${_escHtml(f.copo)}</div>` : ''}
         <div class="catalogo-det-label">Ingredientes</div>
         <div class="catalogo-det-ingr">${ingrHtml}</div>
