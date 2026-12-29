@@ -223,14 +223,60 @@ const firebaseConfigGestao = {
 };
 
 let dbGestao = null;
-let gestaoAuthReady = Promise.resolve(false);
+let appGestao = null;
+
+/* Login na Gestão (12-29): conta própria do Separação no projeto da Gestão
+   (e-mail/senha), só leitura pelas regras de lá. O e-mail e a senha ficam
+   no doc acesso_gestao/conta DESTE projeto, que só quem fez login de verdade
+   aqui consegue ler — nunca no código. Sem conta salva (ou antes do login
+   daqui), cai no anônimo como antes, para nada parar na transição. */
+let _gestaoAuthProm = null;
+let _gestaoAuthUidSep = undefined;
+
+async function _gestaoEntrar() {
+  const a = firebase.auth(appGestao);
+  const sep = firebase.auth().currentUser;
+  if (sep && !sep.isAnonymous) {
+    try {
+      const d = await db.collection('acesso_gestao').doc('conta').get();
+      const c = d.exists ? d.data() : null;
+      if (c && c.email && c.senha) {
+        await a.signInWithEmailAndPassword(c.email, c.senha);
+        return true;
+      }
+    } catch (e) { console.warn('[gestao] conta própria não entrou, usando anônimo:', e.code || e); }
+  }
+  if (a.currentUser) return true;
+  try { await a.signInAnonymously(); return true; }
+  catch (e) { console.error('Erro na autenticação anônima (gestao):', e); return false; }
+}
+
+function gestaoAuthPronto() {
+  if (!appGestao) return Promise.resolve(false);
+  const u = firebase.auth(appGestao).currentUser;
+  if (u && !u.isAnonymous) return Promise.resolve(true);
+  /* Tenta de novo quando muda quem está logado aqui (ex.: entrou depois
+     de a tela já ter pedido dados da Gestão como anônimo). */
+  const sep = firebase.auth().currentUser;
+  const chave = sep && !sep.isAnonymous ? sep.uid : null;
+  if (!_gestaoAuthProm || chave !== _gestaoAuthUidSep) {
+    _gestaoAuthUidSep = chave;
+    _gestaoAuthProm = _gestaoEntrar();
+  }
+  return _gestaoAuthProm;
+}
 
 try {
-  const appGestao = firebase.initializeApp(firebaseConfigGestao, 'gestao');
+  appGestao = firebase.initializeApp(firebaseConfigGestao, 'gestao');
   dbGestao = firebase.firestore(appGestao);
-  gestaoAuthReady = firebase.auth(appGestao).signInAnonymously()
-    .then(() => true)
-    .catch(e => { console.error('Erro na autenticação anônima (gestao):', e); return false; });
+  /* Saiu daqui → sai da Gestão também neste aparelho. */
+  firebase.auth().onAuthStateChanged(u => {
+    if (!u) {
+      _gestaoAuthProm = null; _gestaoAuthUidSep = undefined;
+      const g = firebase.auth(appGestao).currentUser;
+      if (g && !g.isAnonymous) firebase.auth(appGestao).signOut().catch(() => {});
+    }
+  });
 } catch (e) {
   console.error('Erro ao inicializar app secundário (gestao):', e);
 }

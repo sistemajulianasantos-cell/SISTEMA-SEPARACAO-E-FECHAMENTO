@@ -7146,6 +7146,56 @@ function abrirUsuarios() {
   historico = ['tela-inicial', 'tela-ceo', 'tela-lista-festas'];
   mostrarTela('tela-usuarios', 'Usuários');
   carregarUsuarios();
+  carregarAcessoGestao();
+}
+
+/* Conta do Separação no Firebase da Gestão (12-29) — ver config.js. */
+async function carregarAcessoGestao() {
+  const st = document.getElementById('acg-status');
+  if (!st) return;
+  st.textContent = 'Carregando...';
+  try {
+    const d = await db.collection('acesso_gestao').doc('conta').get();
+    const c = d.exists ? d.data() : {};
+    document.getElementById('acg-email').value = c.email || '';
+    document.getElementById('acg-senha').value = '';
+    document.getElementById('acg-senha').placeholder = c.senha ? 'salva (deixe vazio para manter)' : 'senha da conta';
+    const g = appGestao && firebase.auth(appGestao).currentUser;
+    st.textContent = !c.email ? 'Ainda não configurada: o Separação está lendo a Gestão como anônimo.'
+      : (g && !g.isAnonymous ? 'Conectado com a conta própria.' : 'Conta salva. Ainda não conectou nesta sessão.');
+  } catch (e) { st.textContent = 'Erro ao ler: ' + (e.code || e.message || e); }
+}
+
+async function salvarAcessoGestao() {
+  const st = document.getElementById('acg-status');
+  const email = document.getElementById('acg-email').value.trim();
+  let senha = document.getElementById('acg-senha').value;
+  if (!email) { toast('Informe o e-mail.', 'erro'); return; }
+  try {
+    if (!senha) {
+      const d = await db.collection('acesso_gestao').doc('conta').get();
+      senha = d.exists && d.data().email === email ? d.data().senha : '';
+    }
+    if (!senha) { toast('Informe a senha.', 'erro'); return; }
+    st.textContent = 'Testando...';
+    await firebase.auth(appGestao).signInWithEmailAndPassword(email, senha);
+    const teste = await dbGestao.collection('dados').doc('fichas').get();
+    await db.collection('acesso_gestao').doc('conta').set({
+      email, senha,
+      atualizadoEm: new Date().toISOString(),
+      atualizadoPor: (usuarioAtual && usuarioAtual.nome) || ''
+    });
+    _gestaoAuthProm = Promise.resolve(true);
+    _gestaoAuthUidSep = firebase.auth().currentUser && firebase.auth().currentUser.uid;
+    document.getElementById('acg-senha').value = '';
+    st.textContent = 'Conectado e salvo. Leitura da Gestão ' + (teste.exists ? 'funcionando.' : 'ok (fichas vazias).');
+    toast('Conexão com a Gestão salva.', 'sucesso');
+  } catch (e) {
+    const c = e.code || '';
+    st.textContent = (c.indexOf('auth/') === 0)
+      ? 'E-mail ou senha não conferem com a conta da Gestão. Nada foi salvo.'
+      : 'Erro: ' + (c || e.message || e) + '. Nada foi salvo.';
+  }
 }
 
 function filtrarUsuarios(valor) {

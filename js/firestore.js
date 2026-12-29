@@ -1294,7 +1294,7 @@ async function deletarCompraDB(id) {
 
 async function _buscarDocGestao(docId) {
   if (!dbGestao) return null;
-  const ok = await gestaoAuthReady;
+  const ok = await gestaoAuthPronto();
   if (!ok) return null;
   try {
     const snap = await dbGestao.collection('dados').doc(docId).get();
@@ -1318,7 +1318,7 @@ async function buscarFichasGestao()      { return _buscarDocGestao('fichas'); }
    não usa _buscarDocGestao. Coquetel sem foto própria cai na foto do copo. */
 async function _buscarFotoGestao(docId) {
   if (!dbGestao) return null;
-  const ok = await gestaoAuthReady;
+  const ok = await gestaoAuthPronto();
   if (!ok) return null;
   try {
     const snap = await dbGestao.collection('dados').doc(docId).get();

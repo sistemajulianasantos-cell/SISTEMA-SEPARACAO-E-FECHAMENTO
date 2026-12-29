@@ -121,6 +121,14 @@ service cloud.firestore {
       allow update: if autenticadoReal() && statusNaoVolta() && etapasConcluidasMantidas();
     }
     match /estoque/{id}            { allow read, write: if autenticadoReal(); }
+
+    /* Conta do Separação no Firebase da Gestão (12-29): todo usuário logado
+       de verdade precisa ler (é ela que busca equipe/contratos/fichas);
+       só o CEO troca. */
+    match /acesso_gestao/{id} {
+      allow read: if autenticadoReal();
+      allow write: if ehCeo();
+    }
     match /categorias/{id}         { allow read, write: if autenticadoReal(); }
     match /item_config/{id}        { allow read, write: if autenticadoReal(); }
     match /historico_contagem/{id} { allow read, write: if autenticadoReal(); }
