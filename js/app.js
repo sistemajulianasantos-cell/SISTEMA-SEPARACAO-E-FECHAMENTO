@@ -518,8 +518,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (confToken) {
     try {
       const link = await buscarLinkConferencia(confToken);
-      const contaSalva = localStorage.getItem('rc_auto_login') === '1'
-        && firebase.auth().currentUser && !firebase.auth().currentUser.isAnonymous;
+      const contaSalva = localStorage.getItem('rc_auto_login') === '1' && !!(await _perfilDaSessao());
       if (!link || link.cancelado) {
         toast('Link inválido ou cancelado. Peça um novo ao responsável.', 'erro');
       } else if (!contaSalva && await _retomarConvidado(link.festaId)) {
@@ -571,17 +570,51 @@ function _limparLinkDoEndereco() {
   history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
 }
 
+/* Perfil da conta logada neste aparelho, conferido no SERVIDOR: a cópia
+   guardada no celular ainda mostrava usuário já excluído (Juliana, 01-01).
+   Só sem internet vale a cópia. Excluído ou bloqueado: encerra a sessão. */
+async function _perfilDaSessao() {
+  const authUser = firebase.auth().currentUser;
+  if (!authUser || authUser.isAnonymous) return null;
+  const ref = db.collection('usuarios').doc(authUser.uid);
+  let doc;
+  try {
+    if (navigator.onLine === false) throw new Error('offline');
+    doc = await Promise.race([
+      ref.get({ source: 'server' }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('demorou')), 8000)),
+    ]);
+  } catch (e) {
+    if (e.code === 'permission-denied') doc = null;
+    else doc = await ref.get({ source: 'cache' });
+  }
+  if (!doc || !doc.exists || doc.data().ativo === false) {
+    localStorage.removeItem('rc_auto_login');
+    await firebase.auth().signOut().catch(() => {});
+    return null;
+  }
+  const u = { id: authUser.uid, ...doc.data() };
+  if (!u.roles) u.roles = [u.role];
+  return u;
+}
+
+/* Sistema aberto: se o CEO excluir ou bloquear a conta, sai na hora */
+let _unsubPerfil = null;
+function _vigiarPerfil(uid) {
+  if (_unsubPerfil) _unsubPerfil();
+  _unsubPerfil = db.collection('usuarios').doc(uid).onSnapshot(d => {
+    if (d.metadata.fromCache || usuarioAtual?.id !== uid) return;
+    if (d.exists && d.data().ativo !== false) return;
+    logout();
+    toast('Seu acesso foi encerrado pela administração.', 'aviso');
+  }, e => console.warn('Perfil:', e.code || e));
+}
+
 async function _tentarAutoLogin() {
   try {
     if (localStorage.getItem('rc_auto_login') !== '1') return false;
-    const authUser = firebase.auth().currentUser;
-    if (!authUser || authUser.isAnonymous) return false;
-
-    const doc = await db.collection('usuarios').doc(authUser.uid).get();
-    if (!doc.exists || doc.data().ativo === false) return false;
-
-    const u = { id: authUser.uid, ...doc.data() };
-    if (!u.roles) u.roles = [u.role];
+    const u = await _perfilDaSessao();
+    if (!u) return false;
     usuarioAtual = u;
     roleAtivo    = null;
     const hdr = document.getElementById('header-usuario');
@@ -1510,6 +1543,7 @@ async function doLogin() {
 
 /* CEO sempre vai direto ao painel; outros com múltiplos papéis vêem o seletor */
 function roteamentoPosLogin(usuario) {
+  _vigiarPerfil(usuario.id);
   garantirListenerEstoque(); /* dispara em background — não trava o roteamento esperando */
 
   if (linkConferenciaPendente) {
@@ -1673,6 +1707,7 @@ async function logout() {
     if (!confirm('Sair desta festa neste celular? Para voltar, será preciso abrir o link de novo.')) return;
   }
   document.body.classList.remove('convidado-festa', 'sem-finalizar');
+  if (_unsubPerfil) { _unsubPerfil(); _unsubPerfil = null; }
   pararListeners();
   pararTimers();
   if (unsubEstoque)    { unsubEstoque();  unsubEstoque = null; }
