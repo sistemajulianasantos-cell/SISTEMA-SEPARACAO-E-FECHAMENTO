@@ -510,23 +510,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('login-lembrar').checked = true;
   }
 
-  /* Link de convite: ?cadastro=coordenador abre direto o auto-cadastro */
   const params = new URLSearchParams(window.location.search);
-  if (params.get('cadastro') === 'coordenador') {
-    mostrarTela('tela-primeiro-acesso');
-    return;
-  }
 
-  /* Link temporário de Conferência: ?conf=<token> — ainda exige login normal
-     (ver roteamentoPosLogin), só pula direto pra festa certa depois. */
+  /* Link da festa: ?conf=<token>. Quem já entra com senha neste aparelho
+     (Lembrar) vai direto pra festa; os demais dizem nome e função. */
   const confToken = params.get('conf');
   if (confToken) {
     try {
       const link = await buscarLinkConferencia(confToken);
-      if (!link) {
-        toast('Link inválido.', 'erro');
+      const contaSalva = localStorage.getItem('rc_auto_login') === '1'
+        && firebase.auth().currentUser && !firebase.auth().currentUser.isAnonymous;
+      if (!link || link.cancelado) {
+        toast('Link inválido ou cancelado. Peça um novo ao responsável.', 'erro');
+      } else if (!contaSalva && await _retomarConvidado(link.festaId)) {
+        _limparLinkDoEndereco();
+        return;
       } else if (!link.expiraEm || link.expiraEm.toMillis() < Date.now()) {
         toast('Este link expirou. Peça um novo ao responsável.', 'erro');
+      } else if (link.tipo === 'equipe' && !contaSalva) {
+        abrirEntrarFesta(link.festaId, confToken);
+        return;
       } else {
         linkConferenciaPendente = { festaId: link.festaId };
         try { sessionStorage.setItem('rc_link_conf', link.festaId); } catch (_) {}
@@ -536,8 +539,7 @@ document.addEventListener('DOMContentLoaded', async () => {
          atualização da página (por 24h) reabria a festa em vez da tela
          inicial (Juliana, 10-07). O acesso do coordenador à festa já fica
          salvo na conta (festaLinkAtivaId) — o card dela segue no início. */
-      params.delete('conf');
-      history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
+      _limparLinkDoEndereco();
     } catch (e) {
       console.error('Erro ao validar link de conferência:', e);
     }
@@ -557,18 +559,17 @@ document.addEventListener('DOMContentLoaded', async () => {
      de login. Qualquer falha aqui cai no fluxo normal (mostra o login). */
   if (await _tentarAutoLogin()) return;
 
-  try {
-    const total = await contarUsuarios();
-    if (total === 0) {
-      mostrarTela('tela-setup');
-    } else {
-      mostrarTela('tela-login');
-    }
-  } catch (e) {
-    console.error('Erro ao verificar usuários:', e);
-    mostrarTela('tela-login');
-  }
+  /* Celular que já entrou por link: volta pra festa sem pedir nada */
+  if (await _retomarConvidado()) return;
+
+  mostrarTela('tela-login');
 });
+
+function _limparLinkDoEndereco() {
+  const params = new URLSearchParams(location.search);
+  params.delete('conf');
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
+}
 
 async function _tentarAutoLogin() {
   try {
@@ -608,7 +609,7 @@ function mostrarTela(id, subtitulo = '') {
   const btnBack = document.getElementById('btn-back');
   const sub     = document.getElementById('header-subtitulo');
 
-  const telasAuth      = ['tela-setup', 'tela-login', 'tela-primeiro-acesso', 'tela-tv'];
+  const telasAuth      = ['tela-login', 'tela-entrar-festa', 'tela-tv'];
   const telasPrincipais= ['tela-inicial'];
 
   if (telasAuth.includes(id)) {
@@ -641,7 +642,7 @@ function mostrarTela(id, subtitulo = '') {
    da tela inicial, fica uma "entrada" no histórico do navegador; o voltar
    do celular consome essa entrada e faz o mesmo que o Voltar do app
    (Juliana, 12-01). */
-const _TELAS_SEM_VOLTAR = ['tela-inicial', 'tela-setup', 'tela-login', 'tela-primeiro-acesso', 'tela-tv'];
+const _TELAS_SEM_VOLTAR = ['tela-inicial', 'tela-login', 'tela-entrar-festa', 'tela-tv'];
 function _armarVoltarCelular(id) {
   if (_TELAS_SEM_VOLTAR.includes(id) || history.state?.rcVoltar) return;
   try { history.pushState({ rcVoltar: 1 }, '', location.href); } catch (_) {}
@@ -1175,12 +1176,15 @@ function abrirHomeCoordenador() {
       return;
     }
     renderizarHomeCoordenador(festa);
+  }, e => {
+    if (e.code === 'permission-denied' && usuarioAtual?.convidado) renderizarHomeCoordenador(null);
   });
 }
 
 async function _limparAcessoCoordenador() {
   if (!usuarioAtual) return;
   usuarioAtual.festaLinkAtivaId = null;
+  if (usuarioAtual.convidado) return;
   try { await limparFestaLinkAtiva(usuarioAtual.id); } catch (e) { console.error('Erro ao limpar acesso da festa:', e); }
 }
 
@@ -1191,7 +1195,9 @@ function renderizarHomeCoordenador(festa) {
   const saudacao = `<div class="inicio-saudacao">Olá${nome ? ', ' + nome : ''}!</div>`;
 
   if (!festa) {
-    el.innerHTML = `${saudacao}${estadoVazio('Solicite o link da festa ao administrador para ter acesso.')}`;
+    el.innerHTML = `${saudacao}${estadoVazio(usuarioAtual?.convidado
+      ? 'Seu acesso a esta festa terminou. Para outra festa, abra o link que você receber.'
+      : 'Solicite o link da festa ao administrador para ter acesso.')}`;
     return;
   }
 
@@ -1202,9 +1208,10 @@ function renderizarHomeCoordenador(festa) {
      sistema (11-28: o "Finalizar Separação" não chegou no servidor e o
      coordenador ficou sem conseguir concluir) */
   const ACAO_ETAPA = { separando: 'abrirConferencia', conferencia: 'abrirConferencia', festa: 'avancarParaRetorno', retorno: 'abrirRetorno' };
-  const funcao = ACAO_ETAPA[festa.status];
+  const finaliza = podeFinalizarEtapa();
+  const funcao = festa.status === 'festa' && !finaliza ? null : ACAO_ETAPA[festa.status];
   const etapaEncerrada = ['galpao', 'concluida'].includes(festa.status);
-  const subCard = festa.status === 'festa' ? 'Festa encerrada? Iniciar retorno'
+  const subCard = festa.status === 'festa' ? (finaliza ? 'Festa encerrada? Iniciar retorno' : 'Em festa — o coordenador inicia o retorno')
     : festa.status === 'separando' ? 'Conferência (separação ainda não finalizada)'
     : funcao ? (STATUS_LABELS[festa.status] || festa.status) : 'Aguardando — ' + (STATUS_LABELS[festa.status] || festa.status);
 
@@ -1226,12 +1233,18 @@ function renderizarHomeCoordenador(festa) {
         <div class="inicio-card-nome">Registrar reposição</div>
         <div class="inicio-card-sub">Chegou mais material durante a festa — registre com foto</div>
       </div>` : ''}
-      ${['festa', 'retorno', 'galpao', 'concluida'].includes(festa.status) ? `
+      ${usuarioAtual?.convidado && !etapaEncerrada ? `
+      <div class="inicio-card" onclick="trocarFuncaoFesta()">
+        <div class="inicio-card-nome">Trocar nome ou função</div>
+        <div class="inicio-card-sub">${_escHtml(usuarioAtual.nome)} — ${FUNCOES_FESTA[usuarioAtual.funcao]}</div>
+      </div>` : ''}
+      ${finaliza && ['festa', 'retorno', 'galpao', 'concluida'].includes(festa.status) ? `
       <div class="inicio-card" onclick="historico=['tela-inicial']; abrirFolhaConferencia(festaAtual, true)">
         <div class="inicio-card-nome">Folha de Conferência (PDF)</div>
         <div class="inicio-card-sub">${_escHtml(festa.nome)} — gerar de novo e enviar no grupo</div>
       </div>` : ''}
-      ${['galpao', 'concluida'].includes(festa.status) ? `
+      ${etapaEncerrada && !finaliza ? estadoVazio('O retorno desta festa já foi finalizado. Obrigado!') : ''}
+      ${finaliza && ['galpao', 'concluida'].includes(festa.status) ? `
       <div class="inicio-card" onclick="historico=['tela-inicial']; abrirRelatorioRetorno(festaAtual, true)">
         <div class="inicio-card-nome">Folha de Fechamento (PDF)</div>
         <div class="inicio-card-sub">${_escHtml(festa.nome)} — inicial, reposição, consumo e retorno</div>
@@ -1424,33 +1437,6 @@ function _onEstoqueAtualizado() {
 }
 
 /* ══════════════════════════════════════════════════
-   SETUP INICIAL
-══════════════════════════════════════════════════ */
-
-async function finalizarSetup() {
-  const nome     = document.getElementById('setup-nome').value.trim();
-  const senha    = document.getElementById('setup-senha').value;
-  const confirma = document.getElementById('setup-confirma').value;
-
-  if (!nome)              return toast('Informe o nome', 'erro');
-  if (senha.length < 6)   return toast('Senha deve ter ao menos 6 caracteres', 'erro');
-  if (senha !== confirma) return toast('As senhas não coincidem', 'erro');
-
-  try {
-    await criarUsuario(nome, senha, 'ceo');
-    toast('Administrador criado. Faça login.', 'sucesso');
-    setTimeout(() => mostrarTela('tela-login'), 1200);
-  } catch (e) {
-    console.error(e);
-    if (e.code === 'auth/email-already-in-use') {
-      toast('Ja existe uma conta com esse nome. Apague-a em Firebase Console > Authentication > Users antes de tentar de novo.', 'erro');
-    } else {
-      toast('Erro ao criar administrador', 'erro');
-    }
-  }
-}
-
-/* ══════════════════════════════════════════════════
    LOGIN
 ══════════════════════════════════════════════════ */
 
@@ -1556,62 +1542,107 @@ function roteamentoPosLogin(usuario) {
 }
 
 /* ══════════════════════════════════════════════════
-   PRIMEIRO ACESSO (auto-cadastro como Coordenador)
+   ENTRAR NA FESTA PELO LINK (Juliana, 01/2027)
+   A equipe da festa não tem login: abre o link, diz nome e função e só
+   enxerga aquela festa. Todos conferem; só o Coordenador finaliza a
+   conferência e o retorno (as regras do Firestore também cobram isso).
+   O link precisa ser aberto em 24h; depois de entrar, o celular segue com
+   acesso até o fim da festa ou até o CEO cancelar o link.
 ══════════════════════════════════════════════════ */
+const FUNCOES_FESTA = { coordenador: 'Coordenador', bartender: 'Bartender', copeiro: 'Copeiro', barback: 'Barback' };
+let _entrarFesta = null;   /* { festaId, token } do link aberto */
 
-function abrirPrimeiroAcesso() {
-  document.getElementById('pa-nome').value     = '';
-  document.getElementById('pa-senha').value    = '';
-  document.getElementById('pa-confirma').value = '';
-  document.getElementById('pa-erro').classList.add('hidden');
-  mostrarTela('tela-primeiro-acesso');
+function podeFinalizarEtapa() {
+  return !usuarioAtual?.convidado || usuarioAtual.funcao === 'coordenador';
 }
 
-async function submitPrimeiroAcesso() {
-  const nome     = document.getElementById('pa-nome').value.trim();
-  const senha    = document.getElementById('pa-senha').value;
-  const confirma = document.getElementById('pa-confirma').value;
-  const erro     = document.getElementById('pa-erro');
-  const btn      = document.getElementById('btn-pa-entrar');
+function abrirEntrarFesta(festaId, token, atual) {
+  _entrarFesta = { festaId, token };
+  document.getElementById('ef-entrar-nome').value   = atual?.nome || '';
+  document.getElementById('ef-entrar-funcao').value = atual?.funcao || '';
+  document.getElementById('ef-entrar-erro').classList.add('hidden');
+  document.getElementById('ef-entrar-senha').classList.toggle('hidden', !!atual);
+  mostrarTela('tela-entrar-festa');
+}
 
+/* Errou a função ou passou a coordenação pra outra pessoa */
+function trocarFuncaoFesta() {
+  const u = usuarioAtual;
+  if (!u?.convidado) return;
+  pararListeners();
+  abrirEntrarFesta(u.festaLinkAtivaId, u.linkToken, u);
+}
+
+/* Abriu o link mas tem conta com senha */
+function entrarFestaComSenha() {
+  if (_entrarFesta) {
+    linkConferenciaPendente = { festaId: _entrarFesta.festaId };
+    try { sessionStorage.setItem('rc_link_conf', _entrarFesta.festaId); } catch (_) {}
+    document.getElementById('login-aviso-link').classList.remove('hidden');
+  }
+  _limparLinkDoEndereco();
+  mostrarTela('tela-login');
+}
+
+async function confirmarEntrarFesta() {
+  const nome   = document.getElementById('ef-entrar-nome').value.trim().replace(/\s+/g, ' ');
+  const funcao = document.getElementById('ef-entrar-funcao').value;
+  const erro   = document.getElementById('ef-entrar-erro');
+  const btn    = document.getElementById('btn-entrar-festa');
   const mostrarErro = msg => { erro.textContent = msg; erro.classList.remove('hidden'); };
   erro.classList.add('hidden');
 
-  if (!nome || nome.trim().split(/\s+/).length < 2) {
-    return mostrarErro('Informe nome e sobrenome completos.');
-  }
-  if (senha.length < 6)   return mostrarErro('Senha deve ter ao menos 6 caracteres.');
-  if (senha !== confirma) return mostrarErro('As senhas não coincidem.');
+  if (!_entrarFesta) return mostrarErro('Abra de novo o link que você recebeu.');
+  if (nome.split(' ').length < 2 || nome.length > 80) return mostrarErro('Informe seu nome e sobrenome.');
+  if (!FUNCOES_FESTA[funcao]) return mostrarErro('Escolha a sua função.');
+  if (navigator.onLine === false) return mostrarErro('Sem internet. Para entrar é preciso estar com internet.');
 
-  btn.disabled    = true;
-  btn.textContent = 'Cadastrando...';
-
+  btn.disabled = true;
+  btn.textContent = 'Entrando...';
   try {
-    const existente = await buscarUsuarioPorNome(nome);
-    if (existente) {
-      mostrarErro('Já existe um usuário com esse nome. Faça login ou contate o administrador.');
-      return;
-    }
-
-    await criarUsuario(nome, senha, ['coordenador']);
-    const usuario = await autenticarUsuario(nome, senha);
-
-    usuarioAtual = usuario;
-    roleAtivo    = 'coordenador';
-    document.getElementById('header-usuario').textContent = usuario.nome;
-
-    toast(`Bem-vindo(a), ${usuario.nome}!`, 'sucesso');
-    irParaPrincipal();
+    const { festaId, token } = _entrarFesta;
+    const r = await registrarAcessoFesta(festaId, token, nome, funcao);
+    _limparLinkDoEndereco();
+    _iniciarConvidado(r.id, festaId, { token, nome, funcao }, r.festa);
   } catch (e) {
-    console.error(e);
-    if (e.code === 'auth/email-already-in-use') {
-      mostrarErro('Já existe um usuário com esse nome. Faça login ou contate o administrador.');
-    } else {
-      mostrarErro('Erro ao cadastrar. Tente novamente.');
-    }
+    console.error('Entrar na festa:', e);
+    mostrarErro(e.code === 'permission-denied'
+      ? 'Este link não vale mais. Peça um novo ao responsável.'
+      : e.code === 'not-found' ? 'Festa não encontrada. Peça um novo link ao responsável.'
+      : 'Não consegui entrar. Confira a internet e tente de novo.');
   } finally {
-    btn.disabled    = false;
-    btn.textContent = 'Cadastrar e Entrar';
+    btn.disabled = false;
+    btn.textContent = 'Entrar na festa';
+  }
+}
+
+function _iniciarConvidado(uid, festaId, entrada, festa) {
+  usuarioAtual = {
+    id: uid, nome: entrada.nome, role: 'coordenador', roles: ['coordenador'],
+    convidado: true, funcao: entrada.funcao, linkToken: entrada.token, festaLinkAtivaId: festaId,
+  };
+  roleAtivo = 'coordenador';
+  document.getElementById('header-usuario').textContent = `${entrada.nome} · ${FUNCOES_FESTA[entrada.funcao]}`;
+  document.body.classList.add('convidado-festa');
+  document.body.classList.toggle('sem-finalizar', !podeFinalizarEtapa());
+  if (['separando', 'conferencia'].includes(festa?.status)) abrirConferencia(festaId);
+  else irParaPrincipal();
+}
+
+/* Reabriu o sistema neste celular: continua na festa (funciona sem internet) */
+async function _retomarConvidado(festaId) {
+  try {
+    const acesso  = await buscarMeuAcessoFesta();
+    const id      = festaId || acesso?.atual;
+    const entrada = acesso?.festas?.[id];
+    if (!entrada) return false;
+    const festa = await buscarFestaPorId(id);   /* link cancelado: as regras recusam */
+    if (!festa || !festaAtiva(festa)) return false;
+    _iniciarConvidado(acesso.id, id, entrada, null);
+    return true;
+  } catch (e) {
+    console.warn('Acesso por link não retomado:', e.code || e);
+    return false;
   }
 }
 
@@ -1631,7 +1662,17 @@ function escolherRole(role) {
   irParaPrincipal();
 }
 
-function logout() {
+async function logout() {
+  /* Entrou por link: o que ainda não subiu está preso a este acesso */
+  if (usuarioAtual?.convidado) {
+    const fotos = await listarFilaFotos().catch(() => []);
+    if (navigator.onLine === false || fotos.length || (window._gravacoesEmAberto || new Map()).size) {
+      toast('Ainda há dados deste celular para enviar. Espere com internet antes de sair.', 'aviso');
+      return;
+    }
+    if (!confirm('Sair desta festa neste celular? Para voltar, será preciso abrir o link de novo.')) return;
+  }
+  document.body.classList.remove('convidado-festa', 'sem-finalizar');
   pararListeners();
   pararTimers();
   if (unsubEstoque)    { unsubEstoque();  unsubEstoque = null; }
@@ -2888,6 +2929,11 @@ async function abrirConferencia(id) {
         return;
       }
     }
+    if (!podeFinalizarEtapa() && !['separando', 'conferencia'].includes(festa.status)) {
+      toast('O coordenador finalizou a conferência.', 'sucesso');
+      irParaPrincipal();
+      return;
+    }
     festaAtual = _festaConfMesclada(festa);
     _renderSemFecharTeclado('tela-conferencia', () => renderizarConferencia(festaAtual));
   });
@@ -2897,7 +2943,9 @@ function _abrirFestaNaEtapaCerta(festa) {
   pararListeners();
   if (festa.status === 'retorno') { abrirRetorno(festa.id); return; }
   if (papelAtual() === 'coordenador') {
-    if (festa.status === 'festa') toast('A conferência desta festa já foi feita. Quando a festa encerrar, toque em "Iniciar retorno".', 'info');
+    if (festa.status === 'festa') toast(podeFinalizarEtapa()
+      ? 'A conferência desta festa já foi feita. Quando a festa encerrar, toque em "Iniciar retorno".'
+      : 'A conferência desta festa já foi feita.', 'info');
     irParaPrincipal();
     return;
   }
@@ -3300,8 +3348,9 @@ async function prepararFestaOffline(id) {
   /* 3) próprio perfil — o login automático sem internet lê dele */
   try {
     const uid = firebase.auth().currentUser?.uid;
-    if (uid) await comLimite(db.collection('usuarios').doc(uid).get({ source: 'server' }));
-    const lembrar = (() => { try { return localStorage.getItem('rc_auto_login') === '1'; } catch (_) { return false; } })();
+    const convidado = !!usuarioAtual?.convidado;
+    if (uid) await comLimite(db.collection(convidado ? 'acessos_festa' : 'usuarios').doc(uid).get({ source: 'server' }));
+    const lembrar = convidado || (() => { try { return localStorage.getItem('rc_auto_login') === '1'; } catch (_) { return false; } })();
     marcar(lembrar, lembrar ? 'Login guardado neste aparelho'
       : 'Login: este aparelho não está com "Lembrar" marcado — sem internet não vai conseguir entrar. Saia, entre de novo marcando "Lembrar" e prepare outra vez.');
   } catch (e) { marcar(false, 'Perfil do usuário'); }
@@ -3309,9 +3358,9 @@ async function prepararFestaOffline(id) {
   /* 4) cabeçalho da folha (dados da Gestão) */
   if (festa) {
     try {
-      localStorage.removeItem('rc_gestao_festa_' + id);
+      if (!usuarioAtual?.convidado) localStorage.removeItem('rc_gestao_festa_' + id);
       await _completarFestaComGestao(festa);
-      marcar(!!localStorage.getItem('rc_gestao_festa_' + id), 'Dados do evento para o cabeçalho das folhas');
+      marcar(!!festa.dadosFolha || !!localStorage.getItem('rc_gestao_festa_' + id), 'Dados do evento para o cabeçalho das folhas');
     } catch (_) { marcar(false, 'Dados do evento para o cabeçalho das folhas'); }
   }
 
@@ -3356,11 +3405,13 @@ async function prepararFestaOffline(id) {
         .catch(e => console.warn('Aviso de preparado:', e));
     }
   }
-  const instalado = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
+  /* Por link o acesso vale só neste navegador: o ícone instalado (iPhone)
+     abriria sem ele */
+  const instalado = usuarioAtual?.convidado || window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
   desenhar(true,
     `<div style="margin-top:12px;padding:10px;border-radius:8px;background:${tudoOk ? 'var(--verde-claro,#e8f5e9)' : 'var(--amarelo-claro,#fff4e5)'}">
       <strong>${tudoOk ? 'Pronto para usar sem internet.' : 'Ainda não está pronto — veja o que faltou e tente de novo com internet.'}</strong>
-      ${tudoOk ? '<br>No evento, abra o sistema pelo mesmo caminho de sempre (de preferência o ícone na tela inicial). Tudo que fizer fica salvo no celular e sobe sozinho quando pegar internet.' : ''}
+      ${tudoOk ? '<br>' + (usuarioAtual?.convidado ? 'No evento, use este mesmo navegador e, se puder, não feche esta página.' : 'No evento, abra o sistema pelo mesmo caminho de sempre (de preferência o ícone na tela inicial).') + ' Tudo que fizer fica salvo no celular e sobe sozinho quando pegar internet.' : ''}
     </div>
     ${instalado ? '' : `<div style="margin-top:10px;font-size:13px">Recomendado: instale o sistema na tela inicial para o celular não apagar o que está guardado.<br>iPhone: Safari, botão Compartilhar, "Adicionar à Tela de Início".<br>Android: Chrome, menu, "Instalar app".</div>`}`);
   if (festaAtual?.id === id) {
@@ -3647,6 +3698,7 @@ async function salvarIncluirItemCoord() {
 }
 
 async function concluirConferencia() {
+  if (!podeFinalizarEtapa()) { toast('Só o coordenador finaliza.', 'aviso'); return; }
   if (!festaAtual) return;
   const btn = document.getElementById('btn-conf-concluir');
 
@@ -3894,9 +3946,16 @@ function _infoFolhaConferencia(festa) {
    internet, ou com a Gestão demorando, a folha usa a cópia guardada —
    antes o PDF ficava esperando a Gestão responder (11-28). */
 const _CAMPOS_GESTAO_FOLHA = ['cliente', 'tipoEvento', 'contrato', 'local', 'hora', 'horaFim', 'convidados', 'valorHoraExtra'];
+function _camposFolhaDe(festa) {
+  const g = {};
+  _CAMPOS_GESTAO_FOLHA.forEach(k => { if (festa[k] !== undefined && festa[k] !== null) g[k] = festa[k]; });
+  return g;
+}
 function _gestaoGuardada(festa) {
   try {
-    const g = JSON.parse(localStorage.getItem('rc_gestao_festa_' + festa.id) || 'null');
+    /* dadosFolha: gravado na festa quando o CEO gera o link, porque quem
+       entra por link não lê a Gestão */
+    const g = festa.dadosFolha || JSON.parse(localStorage.getItem('rc_gestao_festa_' + festa.id) || 'null');
     if (!g) return festa;
     const comp = { ...festa };
     _CAMPOS_GESTAO_FOLHA.forEach(k => {
@@ -3907,16 +3966,14 @@ function _gestaoGuardada(festa) {
   } catch (_) { return festa; }
 }
 async function _completarFestaComGestao(festa) {
-  if (navigator.onLine === false) return _gestaoGuardada(festa);
+  if (navigator.onLine === false || usuarioAtual?.convidado) return _gestaoGuardada(festa);
   try {
     const comp = await Promise.race([
       _completarFestaComGestaoRede(festa),
       new Promise((_, rej) => setTimeout(() => rej(new Error('Gestão demorou')), 6000)),
     ]);
     try {
-      const g = {};
-      _CAMPOS_GESTAO_FOLHA.forEach(k => { if (comp[k] !== undefined) g[k] = comp[k]; });
-      localStorage.setItem('rc_gestao_festa_' + festa.id, JSON.stringify(g));
+      localStorage.setItem('rc_gestao_festa_' + festa.id, JSON.stringify(_camposFolhaDe(comp)));
     } catch (_) {}
     return comp;
   } catch (e) {
@@ -4316,6 +4373,11 @@ function abrirRetorno(id) {
     unsubFesta = escutarFesta(id, festa => {
       festaAtual = _festaConfMesclada(festa);   /* "enviado" = contagem da conferência */
       if (primeira) { primeira = false; _preencherRascunhoRetornoGeral(festa); }
+      else if (!podeFinalizarEtapa() && festa.status !== 'retorno') {
+        toast('O coordenador finalizou o retorno.', 'sucesso');
+        irParaPrincipal();
+        return;
+      }
       _renderSemFecharTeclado('tela-retorno', () => renderizarRetorno(festaAtual));
     });
   });
@@ -4824,6 +4886,7 @@ function _fotosRetAplicaveis(item, i) {
 }
 
 async function concluirRetorno() {
+  if (!podeFinalizarEtapa()) { toast('Só o coordenador finaliza.', 'aviso'); return; }
   if (!festaAtual) return;
   await Promise.all(Object.keys(_pendRascRet).map(i => _gravarRascunhoRetornoItem(+i)));
   /* Retorno concluído em outro aparelho: não grava de novo por cima */
@@ -6673,17 +6736,51 @@ function ceoSepararFesta(id) {
   abrirSeparacao(id);
 }
 
-/* ── Link temporário de Conferência (24h) ── */
+/* ── Link da festa (24h pra abrir) ── */
+let _linkFestaId = null;
 async function gerarELinkConferencia(festaId, nomeFesta) {
   try {
     const token = await gerarLinkConferencia(festaId, nomeFesta);
     const url = `${location.origin}${location.pathname}?conf=${token}`;
+    _linkFestaId = festaId;
     document.getElementById('lc-url').value = url;
     document.getElementById('modal-link-conferencia').classList.remove('hidden');
+    _mostrarEquipeDoLink(festaId);
+    _guardarDadosFolha(festaId);
   } catch (e) {
     console.error(e);
     toast('Erro ao gerar link.', 'erro');
   }
+}
+
+/* Deixa na festa o cabeçalho das folhas em PDF (vem da Gestão) */
+async function _guardarDadosFolha(festaId) {
+  try {
+    const festa = await buscarFestaPorId(festaId);
+    if (festa) await atualizarFesta(festaId, { dadosFolha: _camposFolhaDe(await _completarFestaComGestao(festa)) });
+  } catch (e) { console.warn('Dados da folha para o link:', e); }
+}
+
+async function _mostrarEquipeDoLink(festaId) {
+  const el = document.getElementById('lc-equipe');
+  el.textContent = 'Carregando...';
+  try {
+    const lista = await listarEquipeDoLink(festaId);
+    if (_linkFestaId !== festaId) return;
+    el.innerHTML = lista.length
+      ? lista.map(p => `<div>${_escHtml(p.nome)} — ${_escHtml(FUNCOES_FESTA[p.funcao] || p.funcao)}${p.em ? ' · ' + formatarDataHora(p.em) : ''}</div>`).join('')
+      : 'Ninguém entrou ainda.';
+  } catch (e) { console.error(e); el.textContent = 'Não consegui carregar quem entrou.'; }
+}
+
+async function cancelarLinkConferencia() {
+  if (!_linkFestaId) return;
+  if (!confirm('Cancelar todos os links desta festa?\n\nQuem entrou por link perde o acesso, e o que ainda não foi enviado do celular da pessoa não será aceito.')) return;
+  try {
+    await cancelarLinksFesta(_linkFestaId);
+    fecharModalLinkConferencia();
+    toast('Links desta festa cancelados.', 'sucesso');
+  } catch (e) { console.error(e); toast('Erro ao cancelar os links.', 'erro'); }
 }
 
 function fecharModalLinkConferencia() {
@@ -7125,6 +7222,7 @@ async function salvarEdicaoFesta() {
 }
 
 async function avancarParaRetorno(id) {
+  if (!podeFinalizarEtapa()) { toast('Só o coordenador finaliza.', 'aviso'); return; }
   if (!confirm('Confirmar que a festa encerrou e iniciar o processo de retorno?')) return;
   try {
     await atualizarFesta(id, { status: 'retorno', festaFim: firebase.firestore.FieldValue.serverTimestamp() });
@@ -7217,7 +7315,7 @@ function renderizarListaUsuarios() {
     return `
       <div class="usuario-row"${bloqueado ? ' style="opacity:.6"' : ''}>
         <div class="usuario-info">
-          <div class="usuario-nome">${_escHtml(u.nome)}${bloqueado ? ' <span style="font-size:12px;color:var(--vermelho)">(bloqueado)</span>' : ''}</div>
+          <div class="usuario-nome">${_escHtml(u.nome)}${bloqueado ? ' <span style="font-size:12px;color:var(--vermelho)">(bloqueado)</span>' : ''}${u.senhaHash ? ' <span style="font-size:12px;color:var(--vermelho)">(precisa de senha nova: toque em Editar)</span>' : ''}</div>
           <div class="usuario-role">${_escHtml(rolesTexto)}</div>
         </div>
         <div class="usuario-acoes">
@@ -7237,6 +7335,7 @@ async function carregarUsuarios() {
   try {
     const usuarios = await listarUsuarios();
     _usuariosCache = usuarios;
+    garantirAliasLogin(usuarios).catch(e => console.error('Alias de login:', e));
     if (!usuarios.length) {
       el.innerHTML = estadoVazio('Nenhum usuário cadastrado.');
       return;
@@ -7330,7 +7429,7 @@ async function salvarUsuario() {
   if (senha.length < 6)   return toast('Senha deve ter ao menos 6 caracteres.', 'erro');
   if (senha !== confirma) return toast('As senhas nao coincidem.', 'erro');
 
-  const existente = await buscarUsuarioPorNome(nome);
+  const existente = _usuariosCache.some(x => normalizarNomeUsuario(x.nome) === normalizarNomeUsuario(nome));
   if (existente) return toast('Ja existe um usuario com esse nome.', 'erro');
 
   try {
@@ -7354,7 +7453,7 @@ async function salvarUsuario() {
 async function confirmarDeletarUsuario(id, nome) {
   if (!confirm(`Remover o usuario "${nome}"? Esta acao nao pode ser desfeita.`)) return;
   try {
-    await deletarUsuario(id);
+    await deletarUsuario(id, nome);
     toast(`Usuario "${nome}" removido.`, 'sucesso');
     carregarUsuarios();
   } catch (e) {
@@ -7977,7 +8076,7 @@ function htmlLinkConferenciaBtn(f) {
   if (!souCeo()) return '';
   return `
     <div class="detalhe-acoes" style="margin:8px 0 16px">
-      <button class="btn-secundario" onclick="gerarELinkConferencia('${f.id}','${_esc(f.nome)}')">Gerar link de Conferência (24h)</button>
+      <button class="btn-secundario" onclick="gerarELinkConferencia('${f.id}','${_esc(f.nome)}')">Link da festa para a equipe (24h)</button>
     </div>
   `;
 }

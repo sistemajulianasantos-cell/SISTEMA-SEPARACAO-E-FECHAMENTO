@@ -17,18 +17,6 @@ function formatarData(val) {
   return toDate(val).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-/* ── Hash de senha (SHA-256 + salt fixo) — ESQUEMA LEGADO ──
-   Mantido só para autenticar/migrar contas antigas (ver
-   autenticarUsuarioLegado). Contas novas usam o Firebase Authentication
-   de verdade e nunca mais gravam senha nem hash no Firestore. */
-async function hashSenha(senha) {
-  const dados = new TextEncoder().encode(senha + 'romero-salt-2024');
-  const buf   = await crypto.subtle.digest('SHA-256', dados);
-  return Array.from(new Uint8Array(buf))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 /* ════════════════════════════════════════
    USUÁRIOS — autenticação via Firebase Authentication
    O login continua sendo por "nome de usuário" na tela, mas por trás
@@ -86,22 +74,11 @@ function _appSecundario() {
   return app;
 }
 
-async function contarUsuarios() {
-  /* source: 'server' evita que a primeira leitura da aba (antes do canal
-     do Firestore terminar de conectar) devolva um snapshot vazio do cache
-     local, o que fazia aparecer "nenhum usuário cadastrado" à toa na
-     primeira abertura. */
-  const snap = await db.collection('usuarios').limit(1).get({ source: 'server' });
-  return snap.size;
-}
-
 /* roles: array de strings, ex: ['separador', 'coordenador'].
    Cria a conta no Firebase Auth (via app secundário, sem afetar a sessão
-   atual) e o perfil em usuarios/{uid}. O documento é gravado usando a
-   própria sessão recém-criada (as regras do Firestore exigem que o
-   primeiro documento de um usuário seja gravado por ele mesmo). Quem
-   chamar e quiser efetivamente entrar como esse usuário deve, em
-   seguida, chamar autenticarUsuario. */
+   atual) e o perfil em usuarios/{uid}. Desde 01/2027 quem grava o perfil é
+   a sessão do CEO: as regras não aceitam mais a pessoa criar o próprio
+   perfil (qualquer um podia se cadastrar de fora, até como CEO). */
 async function criarUsuario(nome, senha, roles) {
   /* papel principal: ceo > coordenador > separador */
   const role = roles.includes('ceo') ? 'ceo'
@@ -119,20 +96,10 @@ async function criarUsuario(nome, senha, roles) {
     ativo:     true,
     criadoEm: TS(),
   };
-  await appSec.firestore().collection('usuarios').doc(uid).set(dados);
   await appSec.auth().signOut();
+  await db.collection('usuarios').doc(uid).set(dados);
 
   return { id: uid, ...dados };
-}
-
-async function buscarUsuarioPorNome(nome) {
-  const snap = await db.collection('usuarios')
-    .where('nome', '==', nome)
-    .limit(1)
-    .get();
-  if (snap.empty) return null;
-  const doc = snap.docs[0];
-  return { id: doc.id, ...doc.data() };
 }
 
 const CODIGOS_CREDENCIAL_INVALIDA = [
@@ -170,22 +137,41 @@ async function autenticarUsuario(nome, senha) {
   /* Conta com login próprio (authEmail): a senha foi redefinida pela
      administração ou o nome foi alterado — o e-mail do Auth deixou de ser
      o derivado do nome digitado. */
-  const viaAlias = await _autenticarPorAuthEmail(nome, senha);
-  if (viaAlias) return viaAlias;
+  return _autenticarPorAuthEmail(nome, senha);
+}
 
-  /* Pode ser uma conta ainda não migrada do esquema antigo (hash no
-     Firestore) — tenta validar por ali e, se bater, migra na hora. */
-  return autenticarUsuarioLegado(nome, senha);
+/* login_alias/<nomeKey> = { authEmail }: só diz com qual e-mail do Auth
+   aquele nome entra. Antes o login lia o perfil inteiro em "usuarios" sem
+   estar logado, o que deixava qualquer visitante ler a lista de usuários. */
+async function salvarAliasLogin(nome, authEmail) {
+  const key = normalizarNomeUsuario(nome);
+  if (!key) return;
+  const ref = db.collection('login_alias').doc(key);
+  if (authEmail && authEmail !== _emailDoUsuario(nome)) await ref.set({ authEmail });
+  else await ref.delete();
+}
+
+/* CEO abriu Usuários: cria os alias que faltam (contas de antes de 01/2027). */
+async function garantirAliasLogin(usuarios) {
+  const snap = await db.collection('login_alias').get();
+  const tem = {};
+  snap.docs.forEach(d => { tem[d.id] = d.data().authEmail; });
+  for (const u of usuarios) {
+    if (!u.authEmail || u.authEmail === _emailDoUsuario(u.nome)) continue;
+    if (tem[normalizarNomeUsuario(u.nome)] !== u.authEmail) await salvarAliasLogin(u.nome, u.authEmail);
+  }
 }
 
 async function _autenticarPorAuthEmail(nome, senha) {
   if (!firebase.auth().currentUser) await firebase.auth().signInAnonymously();
-  const snap = await db.collection('usuarios')
-    .where('nomeKey', '==', normalizarNomeUsuario(nome))
-    .limit(1)
-    .get();
-  if (snap.empty) return null;
-  const authEmail = snap.docs[0].data().authEmail;
+  const key = normalizarNomeUsuario(nome);
+  if (!key) return null;
+  const alias = await db.collection('login_alias').doc(key).get().catch(e => {
+    if (e.code === 'permission-denied') return null;
+    throw e;
+  });
+  if (!alias || !alias.exists) return null;
+  const authEmail = alias.data().authEmail;
   if (!authEmail || authEmail === _emailDoUsuario(nome)) return null;
   try {
     return await _entrarComEmail(authEmail, senha);
@@ -213,6 +199,10 @@ async function atualizarAcessoUsuario(usuario, { nome, roles, ativo }) {
     dados.nomeKey   = normalizarNomeUsuario(nome);
   }
   await db.collection('usuarios').doc(usuario.id).update(dados);
+  if (dados.nomeKey) {
+    if (normalizarNomeUsuario(usuario.nome) !== dados.nomeKey) await db.collection('login_alias').doc(normalizarNomeUsuario(usuario.nome)).delete();
+    await salvarAliasLogin(nome, dados.authEmail);
+  }
 }
 
 /* CEO define uma senha nova para outra pessoa. Sem servidor, o Firebase
@@ -228,56 +218,20 @@ async function redefinirSenhaUsuario(usuario, novaSenha) {
   const cred   = await appSec.auth().createUserWithEmailAndPassword(email, _senhaFirebase(novaSenha));
   const uid    = cred.user.uid;
 
-  const { id, ...perfil } = usuario;
+  await appSec.auth().signOut();
+
+  const { id, senhaHash, ...perfil } = usuario;   /* senhaHash: esquema antigo, não vai junto */
   if (!perfil.criadoEm) delete perfil.criadoEm;
-  await appSec.firestore().collection('usuarios').doc(uid).set({
+  await db.collection('usuarios').doc(uid).set({
     ...perfil,
     authEmail:         email,
     senhaRedefinidaEm: TS(),
     festaLinkAtivaId:  null,
   });
-  await appSec.auth().signOut();
+  await salvarAliasLogin(usuario.nome, email);
 
   await db.collection('usuarios').doc(id).delete();
   return uid;
-}
-
-async function autenticarUsuarioLegado(nome, senha) {
-  /* A consulta ao Firestore exige alguma sessão (mesmo anônima) — depois
-     de um logout ela deixa de existir, então garantimos uma aqui. */
-  if (!firebase.auth().currentUser) {
-    await firebase.auth().signInAnonymously();
-  }
-  const usuarioLegado = await buscarUsuarioPorNome(nome);
-  if (!usuarioLegado || !usuarioLegado.senhaHash) return null;
-  const hash = await hashSenha(senha);
-  if (hash !== usuarioLegado.senhaHash) return null;
-  return migrarUsuarioLegado(usuarioLegado, senha);
-}
-
-/* Cria a conta real no Firebase Auth para quem só existia no esquema
-   antigo e apaga o registro legado (com o hash de senha). A senha em
-   texto puro só existe neste instante, durante o próprio login, e nunca
-   é salva em lugar nenhum. */
-async function migrarUsuarioLegado(usuarioLegado, senha) {
-  const roles   = usuarioLegado.roles || [usuarioLegado.role];
-  const nomeKey = normalizarNomeUsuario(usuarioLegado.nome);
-  const email   = _emailDoUsuario(usuarioLegado.nome);
-
-  const cred = await firebase.auth().createUserWithEmailAndPassword(email, _senhaFirebase(senha));
-  const uid  = cred.user.uid;
-
-  const dados = {
-    nome:     usuarioLegado.nome,
-    nomeKey,
-    role:     usuarioLegado.role,
-    roles,
-    ativo:    usuarioLegado.ativo !== false,
-    criadoEm: usuarioLegado.criadoEm || TS(),
-  };
-  await db.collection('usuarios').doc(uid).set(dados);
-  await db.collection('usuarios').doc(usuarioLegado.id).delete();
-  return { id: uid, ...dados };
 }
 
 /* Troca a senha do usuário atualmente logado. Reautentica com a senha
@@ -304,7 +258,8 @@ async function listarUsuarios() {
   });
 }
 
-async function deletarUsuario(id) {
+async function deletarUsuario(id, nome) {
+  if (nome) await db.collection('login_alias').doc(normalizarNomeUsuario(nome)).delete();
   return db.collection('usuarios').doc(id).delete();
 }
 
@@ -481,14 +436,14 @@ function escutarFesta(id, callback) {
 /* Como escutarFesta, mas avisa (com null) quando a festa foi excluída —
    usado onde o chamador precisa detectar e limpar uma referência órfã
    (ex.: festaLinkAtivaId do coordenador apontando pra uma festa apagada). */
-function escutarFestaOuNula(id, callback) {
+function escutarFestaOuNula(id, callback, aoFalhar) {
   return db.collection('festas').doc(id).onSnapshot(doc => {
     /* Sem internet, "não existe" pode ser só "não está na cópia do
        aparelho" — não trata como excluída (senão o coordenador perdia o
        acesso à festa offline) */
     if (!doc.exists && doc.metadata.fromCache) return;
     callback(doc.exists ? { id: doc.id, ...doc.data() } : null);
-  });
+  }, e => { console.error('Acesso à festa:', e); if (aoFalhar) aoFalhar(e); });
 }
 
 async function salvarFesta(dados) {
@@ -522,23 +477,56 @@ function _slugFesta(nome) {
     .slice(0, 40);
 }
 
-/* Link temporário (24h) que aponta pra uma festa específica, pra pular
-   direto pra Conferência dela (ver roteamentoPosLogin em js/app.js). Quem
-   abre o link ainda precisa logar de verdade — o token só evita ter que
-   procurar a festa na lista, daí poder usar o nome da festa (mais fácil de
-   reconhecer) em vez de um id 100% aleatório. */
+/* Link da festa (24h pra abrir). Desde 01/2027 a equipe da festa entra por
+   ele SEM senha: diz o nome e a função (ver "ENTRAR NA FESTA PELO LINK" em
+   js/app.js). Como o link sozinho dá acesso, o código é longo e aleatório. */
 async function gerarLinkConferencia(festaId, nomeFesta) {
-  const sufixo   = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+  const sufixo   = crypto.randomUUID().replace(/-/g, '');
   const slug     = _slugFesta(nomeFesta);
   const token    = slug ? `${slug}-${sufixo}` : sufixo;
   const expiraEm = firebase.firestore.Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
-  await db.collection('links_conferencia').doc(token).set({ festaId, criadoEm: TS(), expiraEm });
+  await db.collection('links_conferencia').doc(token).set({ festaId, tipo: 'equipe', criadoEm: TS(), expiraEm });
   return token;
 }
 
 async function buscarLinkConferencia(token) {
   const doc = await db.collection('links_conferencia').doc(token).get();
   return doc.exists ? doc.data() : null;
+}
+
+/* Cancela todos os links da festa: quem entrou por eles perde o acesso. */
+async function cancelarLinksFesta(festaId) {
+  const snap = await db.collection('links_conferencia').where('festaId', '==', festaId).get({ source: 'server' });
+  const vivos = snap.docs.filter(d => !d.data().cancelado);
+  for (const d of vivos) await d.ref.update({ cancelado: true });
+  return vivos.length;
+}
+
+/* Quem entrou pelo link: [{ nome, funcao, em, token }] */
+async function listarEquipeDoLink(festaId) {
+  const snap = await db.collection('acessos_festa').orderBy(`festas.${festaId}.em`).get({ source: 'server' });
+  return snap.docs.map(d => d.data().festas[festaId]);
+}
+
+/* Registro de quem entrou: acessos_festa/<uid anônimo do celular> =
+   { atual: festaId, festas: { <festaId>: { token, nome, funcao, em } } }.
+   As regras conferem o link aqui e é este registro que libera a festa. */
+async function registrarAcessoFesta(festaId, token, nome, funcao) {
+  if (!firebase.auth().currentUser?.isAnonymous) await firebase.auth().signInAnonymously();
+  const uid = firebase.auth().currentUser.uid;
+  const entrada = { token, nome, funcao, em: TS() };
+  await db.collection('acessos_festa').doc(uid).set({ atual: festaId, festas: { [festaId]: entrada } }, { merge: true });
+  /* Confirma no servidor que a festa abriu (a gravação acima não espera) */
+  const f = await db.collection('festas').doc(festaId).get({ source: 'server' });
+  if (!f.exists) { const e = new Error('Festa não encontrada'); e.code = 'not-found'; throw e; }
+  return { id: uid, festa: { id: f.id, ...f.data() } };
+}
+
+async function buscarMeuAcessoFesta() {
+  const u = firebase.auth().currentUser;
+  if (!u || !u.isAnonymous) return null;
+  const d = await db.collection('acessos_festa').doc(u.uid).get();
+  return d.exists ? { id: u.uid, ...d.data() } : null;
 }
 
 async function resetarParaAgendada(id, itens) {
@@ -1460,9 +1448,11 @@ function processarFilaFotos() {
 async function _processarFilaFotos() {
   if (navigator.onLine === false) return 0;
   const auth = firebase.auth().currentUser;
-  if (!auth || auth.isAnonymous) return 0;
+  if (!auth) return 0;
   const fila = await listarFilaFotos();
   if (!fila.length) { _avisoFilaFotos(0); return 0; }
+  /* Sessão anônima só envia se entrou por link de festa */
+  if (auth.isAnonymous && !(await buscarMeuAcessoFesta().catch(() => null))) return 0;
   /* O que foi gravado offline (ex.: a conclusão da etapa) sobe antes da foto */
   await Promise.race([db.waitForPendingWrites(), new Promise(r => setTimeout(r, 20000))]);
   let enviadas = 0;

@@ -3,12 +3,13 @@ rules_version = '2';
 /* ============================================================
    REGRAS DE SEGURANÇA — Firestore
    ============================================================
-   Requer que cada usuário tenha uma conta real no Firebase
-   Authentication (ver js/firestore.js). O login na tela continua
-   sendo por "nome de usuário", mas por trás existe uma conta com
-   e-mail sintético (ex.: "joao.silva@sistema-separacao.local") e
-   senha guardada/verificada pelo próprio Firebase — nunca mais como
-   hash dentro de um documento legível pelo cliente.
+   Dois jeitos de entrar (01/2027):
+   1) Conta com senha: Firebase Auth + perfil em usuarios/<uid>, criado SÓ
+      pelo CEO. Conta criada por fora (sem perfil) ou bloqueada não lê nem
+      grava nada.
+   2) Equipe da festa: sem senha, pelo link que o CEO gera. A sessão anônima
+      do celular se registra em acessos_festa/<uid> com nome e função e só
+      enxerga aquela festa. Só a função Coordenador muda a etapa.
 
    Como aplicar: cole este arquivo no Console do Firebase em
    Firestore Database → Regras, ou publique via Firebase CLI
@@ -23,10 +24,6 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    /* Sessão "real": conta de verdade (Firebase Auth com e-mail/senha),
-       não a sessão anônima usada apenas no fluxo transitório de login/
-       migração (ver /usuarios abaixo). Toda leitura/escrita de dados de
-       negócio exige isso. */
     function autenticadoReal() {
       return autenticado() && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
@@ -35,55 +32,94 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
     }
 
-    function ehCeo() {
+    /* Conta com perfil criado pelo CEO e não bloqueada. Toda leitura e
+       gravação de dados de negócio exige isso (ou o link de uma festa). */
+    function contaAtiva() {
       return autenticadoReal()
         && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
-        && meuPerfil().role == 'ceo';
+        && meuPerfil().get('ativo', true) != false;
+    }
+
+    function ehCeo() {
+      return contaAtiva() && meuPerfil().role == 'ceo';
+    }
+
+    /* ── Equipe da festa (entrou pelo link, sem senha) ── */
+    function anonimo() {
+      return autenticado() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function meuAcesso() {
+      return get(/databases/$(database)/documents/acessos_festa/$(request.auth.uid)).data;
+    }
+    function linkDaFesta(token) {
+      return get(/databases/$(database)/documents/links_conferencia/$(token)).data;
+    }
+    function equipeDaFesta(festaId) {
+      return anonimo()
+        && exists(/databases/$(database)/documents/acessos_festa/$(request.auth.uid))
+        && festaId in meuAcesso().festas
+        && linkDaFesta(meuAcesso().festas[festaId].token).get('cancelado', false) == false;
+    }
+    function equipeDeAlgumaFesta() {
+      return anonimo()
+        && exists(/databases/$(database)/documents/acessos_festa/$(request.auth.uid))
+        && equipeDaFesta(meuAcesso().atual);
+    }
+
+    /* Registro de quem entrou: só com link válido (24h pra entrar; quem já
+       entrou por ele pode trocar nome/função depois), só a própria sessão e
+       mexendo em uma festa de cada vez. */
+    function entradaValida(jaEntrou) {
+      let d = request.resource.data;
+      let e = d.festas[d.atual];
+      let l = linkDaFesta(e.token);
+      return d.keys().hasOnly(['atual', 'festas'])
+        && e.keys().hasOnly(['token', 'nome', 'funcao', 'em'])
+        && e.nome is string && e.nome.size() >= 3 && e.nome.size() <= 80
+        && e.funcao in ['coordenador', 'bartender', 'copeiro', 'barback']
+        && e.em == request.time
+        && l.get('tipo', '') == 'equipe'
+        && l.festaId == d.atual
+        && l.get('cancelado', false) == false
+        && (jaEntrou || request.time < l.expiraEm);
+    }
+    function jaEntrouPorEsteLink() {
+      let d = request.resource.data;
+      return d.atual in resource.data.festas
+        && resource.data.festas[d.atual].token == d.festas[d.atual].token;
+    }
+    match /acessos_festa/{uid} {
+      allow get:    if (anonimo() && request.auth.uid == uid) || ehCeo();
+      allow list, delete: if ehCeo();
+      allow create: if anonimo() && request.auth.uid == uid
+        && request.resource.data.festas.keys().hasOnly([request.resource.data.atual])
+        && entradaValida(false);
+      allow update: if anonimo() && request.auth.uid == uid
+        && request.resource.data.festas.diff(resource.data.festas).affectedKeys().hasOnly([request.resource.data.atual])
+        && entradaValida(jaEntrouPorEsteLink());
     }
 
     match /usuarios/{uid} {
       /* Cada um lê o próprio perfil; o CEO lê o de qualquer um. */
       allow get: if autenticadoReal() && (request.auth.uid == uid || ehCeo());
 
-      /* FASE 1 — migração de contas antigas (temporário):
-         permite consulta pontual (no máximo 1 resultado) por "nome",
-         mesmo em sessão anônima, para localizar um registro do esquema
-         antigo (com senhaHash) durante o login. Depois que toda a
-         equipe tiver entrado ao menos uma vez (nenhum documento com
-         senhaHash restando), troque a linha abaixo para:
-           allow list: if ehCeo();
-         e remova a exceção de sessão anônima com limite 1.
-         ATENÇÃO (12-07): o login de quem teve a senha redefinida pela
-         administração ou o nome alterado (campo authEmail) também usa
-         essa consulta (por nomeKey, limite 1). Não restringir sem antes
-         mudar _autenticarPorAuthEmail em js/firestore.js. */
-      allow list: if ehCeo() || (autenticado() && request.query.limit <= 1);
+      /* Só o CEO lista, cria e apaga perfis. */
+      allow list, create, delete: if ehCeo();
 
-      /* Criação: a própria pessoa criando seu perfil logo após a conta
-         no Auth existir (setup inicial / auto-cadastro / migração), ou
-         o CEO cadastrando outra pessoa pelo painel de usuários. */
-      allow create: if autenticadoReal() && (
-        (request.auth.uid == uid && !exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)))
-        || ehCeo()
-      );
-
-      /* Atualização: o CEO edita qualquer perfil. A própria pessoa só pode
-         alterar o próprio "festaLinkAtivaId" (qual festa ela acessou por
-         link de Conferência) — nada mais, pra não conseguir se promover
-         de papel sozinha. */
+      /* A própria pessoa só altera "festaLinkAtivaId" (festa aberta por link) —
+         nada mais, pra não conseguir se promover de papel sozinha. */
       allow update: if ehCeo() || (
-        autenticadoReal()
+        contaAtiva()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['festaLinkAtivaId'])
       );
+    }
 
-      /* Exclusão: o CEO a qualquer momento, ou a própria pessoa apagando
-         seu registro legado (mesmo nomeKey) no instante da migração. */
-      allow delete: if ehCeo() || (
-        autenticadoReal()
-        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
-        && meuPerfil().nomeKey == resource.data.nomeKey
-      );
+    /* Nome → e-mail de login, pra quem teve nome ou senha alterados pela
+       administração. Lido antes do login, um nome por vez. */
+    match /login_alias/{nomeKey} {
+      allow get: if autenticado();
+      allow list, create, update, delete: if ehCeo();
     }
 
     /* ── Festas: proteção pra gravação feita SEM INTERNET que chega depois ──
@@ -116,30 +152,67 @@ service cloud.firestore {
       return trocaManual() || (fimMantido('separacaoFim') && fimMantido('conferenciaFim')
         && fimMantido('retornoFim') && fimMantido('galpaoFim'));
     }
-    match /festas/{id} {
-      allow read, create, delete: if autenticadoReal();
-      allow update: if autenticadoReal() && statusNaoVolta() && etapasConcluidasMantidas();
+    /* O que a equipe do link pode gravar na festa. Depois do retorno só
+       entram fotos e contagens que estavam presas no celular sem internet. */
+    function gravacaoDaEquipe(id) {
+      let antes  = resource.data.get('status', 'agendada');
+      let depois = request.resource.data.get('status', 'agendada');
+      let mudou  = request.resource.data.diff(resource.data).affectedKeys();
+      return equipeDaFesta(id)
+        && ((antes == 'galpao' && mudou.hasOnly(['contagensConf', 'fotosItensConf', 'fotosConferencia',
+              'fotosItensRet', 'fotosConsumo', 'fotosRetorno', 'fotosReposicao', 'estoqueBaixado', 'estoqueRetornado']))
+          || (antes in ['separando', 'conferencia', 'festa', 'retorno']
+            && (mudou.hasOnly(['itens', 'contagensConf', 'fotosItensConf', 'fotosConferencia',
+                  'fotosItensRet', 'rascunhoRetorno', 'fotosConsumo', 'fotosRetorno',
+                  'reposicoes', 'fotosReposicao', 'preparadoOffline', 'estoqueBaixado'])
+              || (meuAcesso().festas[id].funcao == 'coordenador'
+                && depois in ['festa', 'retorno', 'galpao']
+                && mudou.hasOnly(['status', 'itens', 'contagensConf', 'fotosItensConf', 'fotosConferencia',
+                  'fotosItensRet', 'rascunhoRetorno', 'fotosConsumo', 'fotosRetorno',
+                  'divergencias', 'recontagens', 'itensNaoConferidos', 'separacaoNaoFinalizada',
+                  'conferidaSemInternet', 'obsConferencia', 'coordenador', 'conferenciaFim',
+                  'festaFim', 'obsRetorno', 'convidadosPortaria', 'horaExtra', 'horaExtraHoras',
+                  'retornoFim'])))));
     }
-    match /estoque/{id}            { allow read, write: if autenticadoReal(); }
+    match /festas/{id} {
+      allow get: if contaAtiva()
+        || (equipeDaFesta(id) && !(resource.data.get('status', '') in ['concluida', 'cancelada']));
+      allow list, create, delete: if contaAtiva();
+      allow update: if (contaAtiva() || gravacaoDaEquipe(id)) && statusNaoVolta() && etapasConcluidasMantidas();
+    }
+    match /estoque/{id}            { allow read, write: if contaAtiva(); }
 
     /* Conta do Separação no Firebase da Gestão (12-29): todo usuário logado
        de verdade precisa ler (é ela que busca equipe/contratos/fichas);
        só o CEO troca. */
     match /acesso_gestao/{id} {
-      allow read: if autenticadoReal();
+      allow read: if contaAtiva();
       allow write: if ehCeo();
     }
-    match /categorias/{id}         { allow read, write: if autenticadoReal(); }
-    match /item_config/{id}        { allow read, write: if autenticadoReal(); }
-    match /historico_contagem/{id} { allow read, write: if autenticadoReal(); }
-    match /compras/{id}            { allow read, write: if autenticadoReal(); }
-    match /fichas_tecnicas/{id}    { allow read, write: if autenticadoReal(); }
+    /* Cadastro: a equipe do link só lê (a conferência usa) */
+    match /categorias/{id} {
+      allow read: if contaAtiva() || equipeDeAlgumaFesta();
+      allow write: if contaAtiva();
+    }
+    match /item_config/{id} {
+      allow read: if contaAtiva() || equipeDeAlgumaFesta();
+      allow write: if contaAtiva();
+    }
+    /* A equipe do link só acrescenta o registro informativo da própria festa
+       (o que saiu, voltou ou foi reposto) — não mexe no saldo. */
+    match /historico_contagem/{id} {
+      allow read, update, delete: if contaAtiva();
+      allow create: if contaAtiva()
+        || (equipeDaFesta(request.resource.data.festaId)
+          && request.resource.data.informativo == true
+          && request.resource.data.delta == 0
+          && request.resource.data.motivo == 'evento');
+    }
+    match /compras/{id}            { allow read, write: if contaAtiva(); }
+    match /fichas_tecnicas/{id}    { allow read, write: if contaAtiva(); }
 
-    /* Link temporário de 24h pra Conferência de uma festa (gerado pelo CEO,
-       enviado por WhatsApp). Quem abre o link ainda precisa logar de verdade
-       (ver js/app.js) — o doc aqui só guarda festaId + validade, nada
-       sensível, e por isso pode ser lido antes do login real (sessão
-       anônima, "autenticado()") pra decidir se o link ainda vale. */
+    /* Link da festa (24h pra abrir), gerado e cancelado só pelo CEO. Pode ser
+       lido antes de entrar por quem tem o código (longo e aleatório). */
     match /links_conferencia/{token} {
       allow get:    if autenticado();
       allow list:   if ehCeo();

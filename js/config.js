@@ -158,7 +158,7 @@ db.enablePersistence({ synchronizeTabs: true })
   window.addEventListener('online', () => { atualizarAvisoRede(); checarAnteriores(); });
   setInterval(atualizarAvisoRede, 5000);
   /* a fila de gravações é por conta: checa quando a conta real entra */
-  firebase.auth().onAuthStateChanged(u => { if (u && !u.isAnonymous) setTimeout(checarAnteriores, 2000); });
+  firebase.auth().onAuthStateChanged(u => { if (u) setTimeout(checarAnteriores, 2000); });
   const iniciar = () => { atualizarAvisoRede(); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar);
   else iniciar();
@@ -171,13 +171,11 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-/* Sessão anônima inicial: usada SOMENTE para (a) a checagem de "existe
-   algum usuário cadastrado?" na tela de setup e (b) localizar, durante o
-   login, uma conta antiga ainda não migrada para o Firebase Authentication
-   (ver js/firestore.js). Ela NÃO dá acesso a dados de negócio — as regras
-   do Firestore (firestore.rules) exigem uma conta real (não anônima) para
-   ler/escrever festas, estoque, compras etc. Ao fazer login, essa sessão
-   anônima é substituída pela sessão real do usuário. */
+/* Sessão anônima inicial: usada para (a) abrir um link de festa e guardar
+   quem entrou por ele (acessos_festa/<uid>) e (b) achar o e-mail de login
+   de quem teve nome/senha alterados (login_alias). Sozinha ela NÃO dá acesso
+   a nada: as regras (firestore.rules) exigem conta com perfil ativo, ou um
+   link de festa válido — e aí só aquela festa. */
 const authReady = (async () => {
   /* Persistência LOCAL: a sessão do usuário fica salva no aparelho e
      sobrevive a fechar/reabrir o navegador (é o padrão em browser, mas

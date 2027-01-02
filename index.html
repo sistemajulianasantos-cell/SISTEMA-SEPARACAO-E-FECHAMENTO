@@ -31,7 +31,7 @@
     form-action 'self';
   ">
   <title>Romero Coquetéis — Sistema</title>
-  <link rel="stylesheet" href="css/styles.css?v=60">
+  <link rel="stylesheet" href="css/styles.css?v=61">
 </head>
 <body>
 
@@ -50,7 +50,7 @@
           Início<span id="menu-badge" class="menu-badge hidden"></span>
         </button>
         <span id="header-usuario" class="header-usuario"></span>
-        <button class="btn-sair" onclick="abrirModalTrocarSenha()" title="Trocar minha senha">Senha</button>
+        <button class="btn-sair so-conta" onclick="abrirModalTrocarSenha()" title="Trocar minha senha">Senha</button>
         <button class="btn-sair" onclick="logout()">Sair</button>
       </div>
     </div>
@@ -70,31 +70,6 @@
       <h2 class="auth-titulo">Como deseja acessar?</h2>
       <p class="auth-desc" id="roles-boas-vindas"></p>
       <div id="roles-opcoes" class="roles-grid"></div>
-    </div>
-  </div>
-
-  <!-- ══════════ TELA: CONFIGURAÇÃO INICIAL ══════════ -->
-  <div id="tela-setup" class="tela hidden">
-    <div class="auth-container">
-      <img src="icons/logo-black.png" alt="Romero Coquetéis" class="auth-marca">
-      <h2 class="auth-titulo">Configuração Inicial</h2>
-      <p class="auth-desc">Nenhum usuário cadastrado. Crie o primeiro administrador do sistema.</p>
-
-      <div class="form-group">
-        <label>Nome completo</label>
-        <input type="text" id="setup-nome" placeholder="Nome do administrador" autocomplete="name" />
-      </div>
-      <div class="form-group">
-        <label>Senha</label>
-        <input type="password" id="setup-senha" placeholder="Crie uma senha" autocomplete="new-password" />
-      </div>
-      <div class="form-group">
-        <label>Confirmar senha</label>
-        <input type="password" id="setup-confirma" placeholder="Repita a senha" autocomplete="new-password"
-          onkeydown="if(event.key==='Enter') finalizarSetup()" />
-      </div>
-
-      <button class="btn-primario btn-full" onclick="finalizarSetup()">Criar Administrador</button>
     </div>
   </div>
 
@@ -127,39 +102,40 @@
       <button class="btn-primario btn-full" id="btn-entrar" onclick="doLogin()">Entrar</button>
 
       <p class="auth-link-wrap">
-        Primeiro acesso?
-        <a href="javascript:void(0)" onclick="abrirPrimeiroAcesso()">Cadastre-se aqui</a>
+        Vai trabalhar em uma festa? Abra o link que você recebeu no WhatsApp.
       </p>
     </div>
   </div>
 
-  <!-- ══════════ TELA: PRIMEIRO ACESSO (auto-cadastro Coordenador) ══════════ -->
-  <div id="tela-primeiro-acesso" class="tela hidden">
+  <!-- ══════════ TELA: ENTRAR NA FESTA PELO LINK (sem senha) ══════════ -->
+  <div id="tela-entrar-festa" class="tela hidden">
     <div class="auth-container">
       <img src="icons/logo-black.png" alt="Romero Coquetéis" class="auth-marca">
-      <h2 class="auth-titulo">Primeiro Acesso</h2>
-      <p class="auth-desc">Cadastre-se como Coordenador para realizar a conferência. Informe seu nome e sobrenome.</p>
+      <h2 class="auth-titulo">Entrar na festa</h2>
+      <p class="auth-desc">Informe seu nome e sua função nesta festa.</p>
 
       <div class="form-group">
-        <label>Nome completo</label>
-        <input type="text" id="pa-nome" placeholder="Nome e sobrenome" autocomplete="name" />
+        <label>Nome e sobrenome</label>
+        <input type="text" id="ef-entrar-nome" placeholder="Nome e sobrenome" maxlength="80" autocomplete="name" />
       </div>
       <div class="form-group">
-        <label>Senha</label>
-        <input type="password" id="pa-senha" placeholder="Crie uma senha" autocomplete="new-password" />
+        <label>Função</label>
+        <select id="ef-entrar-funcao">
+          <option value="">— Selecionar —</option>
+          <option value="coordenador">Coordenador</option>
+          <option value="bartender">Bartender</option>
+          <option value="copeiro">Copeiro</option>
+          <option value="barback">Barback</option>
+        </select>
       </div>
-      <div class="form-group">
-        <label>Confirmar senha</label>
-        <input type="password" id="pa-confirma" placeholder="Repita a senha" autocomplete="new-password"
-          onkeydown="if(event.key==='Enter') submitPrimeiroAcesso()" />
-      </div>
-      <div id="pa-erro" class="msg-erro hidden"></div>
+      <p class="auth-desc" style="font-size:13px">Todos podem conferir os itens. Só o coordenador finaliza a conferência e o retorno.</p>
+      <div id="ef-entrar-erro" class="msg-erro hidden"></div>
 
-      <button class="btn-primario btn-full" id="btn-pa-entrar" onclick="submitPrimeiroAcesso()">Cadastrar e Entrar</button>
+      <button class="btn-primario btn-full" id="btn-entrar-festa" onclick="confirmarEntrarFesta()">Entrar na festa</button>
 
-      <p class="auth-link-wrap">
-        Já tem conta?
-        <a href="javascript:void(0)" onclick="mostrarTela('tela-login')">Fazer login</a>
+      <p class="auth-link-wrap" id="ef-entrar-senha">
+        Tem usuário e senha?
+        <a href="javascript:void(0)" onclick="entrarFestaComSenha()">Fazer login</a>
       </p>
     </div>
   </div>
@@ -775,7 +751,7 @@
         <div id="conf-div-lista"></div>
       </div>
 
-      <div class="form-group mt-lg">
+      <div class="form-group mt-lg so-finaliza">
         <label>Fotos (danos, observações)</label>
         <div class="area-upload" onclick="document.getElementById('input-foto-conf').click()">
           <input type="file" id="input-foto-conf" accept="image/*" multiple capture="environment"
@@ -785,12 +761,13 @@
         <div id="preview-conf" class="grade-fotos"></div>
       </div>
 
-      <div class="form-group">
+      <div class="form-group so-finaliza">
         <label>Observações da Conferência</label>
         <textarea id="conf-obs" placeholder="Divergências, danos observados..."></textarea>
       </div>
 
-      <button class="btn-confirmar btn-full" id="btn-conf-concluir" onclick="concluirConferencia()">
+      <p class="aviso-so-coordenador">Só o coordenador finaliza a conferência. O que você conferiu já está salvo.</p>
+      <button class="btn-confirmar btn-full so-finaliza" id="btn-conf-concluir" onclick="concluirConferencia()">
         Confirmar Conferência — Liberar para Festa
       </button>
     </div>
@@ -885,7 +862,8 @@
         <textarea id="ret-obs" placeholder="Itens danificados, perdidos..." oninput="_salvarRascunhoRetornoGeral()"></textarea>
       </div>
 
-      <button class="btn-confirmar btn-full" id="btn-ret-concluir" onclick="concluirRetorno()">
+      <p class="aviso-so-coordenador">Só o coordenador finaliza o retorno. O que você conferiu já está salvo.</p>
+      <button class="btn-confirmar btn-full so-finaliza" id="btn-ret-concluir" onclick="concluirRetorno()">
         Confirmar Retorno — Enviar para Galpão
       </button>
     </div>
@@ -1761,15 +1739,22 @@
   <!-- MODAL: LINK DE CONFERÊNCIA -->
   <div id="modal-link-conferencia" class="modal-overlay hidden" onclick="fecharModalLinkConferencia()">
     <div class="modal-box" onclick="event.stopPropagation()">
-      <div class="modal-titulo">Link de Conferência (válido por 24h)</div>
+      <div class="modal-titulo">Link da festa para a equipe</div>
       <p style="margin-top:12px;font-size:13px;color:var(--cinza-400)">
-        Envie este link no grupo do WhatsApp da equipe. Quem abrir precisa
-        fazer login normalmente com usuário e senha de coordenador.
+        Envie no WhatsApp para quem vai trabalhar nesta festa. A pessoa abre em
+        até 24h, diz o nome e a função e entra sem senha, só nesta festa.
+        Todos conferem; só quem entrar como Coordenador finaliza.
+        Quem tiver o link consegue entrar.
       </p>
       <div class="form-group" style="margin-top:12px">
         <input type="text" id="lc-url" readonly style="width:100%" onclick="this.select()">
       </div>
-      <div class="rodape-form" style="margin-top:16px">
+      <div style="margin-top:12px;font-size:13px">
+        <strong>Quem já entrou</strong>
+        <div id="lc-equipe" style="margin-top:4px;max-height:160px;overflow:auto"></div>
+      </div>
+      <div class="rodape-form" style="margin-top:16px;flex-wrap:wrap">
+        <button class="btn-perigo" onclick="cancelarLinkConferencia()">Cancelar links da festa</button>
         <button class="btn-secundario" onclick="fecharModalLinkConferencia()">Fechar</button>
         <button class="btn-primario" onclick="copiarLinkConferencia()">Copiar link</button>
       </div>
@@ -1980,9 +1965,9 @@
     integrity="sha384-LF74FIj8PQKxRVken52qSHntBSVEC6b05H04maSVJibifVGmWz9Ajc23WjrRVSCX"
     crossorigin="anonymous"></script>
 
-  <script src="js/config.js?v=8"></script>
-  <script src="js/firestore.js?v=73"></script>
-  <script src="js/app.js?v=219"></script>
+  <script src="js/config.js?v=9"></script>
+  <script src="js/firestore.js?v=74"></script>
+  <script src="js/app.js?v=220"></script>
   <script src="js/catalogo.js?v=7"></script>
 </body>
 </html>

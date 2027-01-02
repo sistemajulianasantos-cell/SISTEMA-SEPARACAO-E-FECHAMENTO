@@ -3401,3 +3401,10 @@ body.dark-mode .catalogo-det-ingr { color: #2a2a2a; }
 .catalogo-sabor.ativo { background: var(--roxo); border-color: var(--roxo); color: #fff; }
 body.dark-mode .catalogo-sabor:not(.ativo) { background: transparent; color: inherit; }
 @media (max-width: 600px) { .catalogo-filtros2 > select { width: 100%; } }
+
+/* Entrou pelo link da festa (sem senha): sem "Senha"; e quem não é
+   coordenador não vê o que só faz sentido pra quem finaliza a etapa */
+.aviso-so-coordenador { display: none; }
+body.convidado-festa .so-conta { display: none; }
+body.sem-finalizar .so-finaliza { display: none; }
+body.sem-finalizar .aviso-so-coordenador { display: block; padding: 12px; text-align: center; font-weight: 600; }
