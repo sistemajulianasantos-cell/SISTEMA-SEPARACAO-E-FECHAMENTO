@@ -634,6 +634,7 @@ async function _tentarAutoLogin() {
 let historico = [];
 
 function mostrarTela(id, subtitulo = '') {
+  document.body.classList.toggle('sou-adm', souCeo());   /* mostra o que é .so-adm */
   fecharMenuLateral();
   document.querySelectorAll('.tela').forEach(t => t.classList.add('hidden'));
   document.getElementById(id).classList.remove('hidden');
@@ -5098,6 +5099,7 @@ let _fimpPreencher = false;
    Galpão) sem desligar o listener dela: o Voltar só reexibe a tela de
    antes, com o que já estava digitado (fotos/contagens da conferência). */
 function abrirFolhasImprimir(festa) {
+  if (!souCeo()) return;   /* só o administrador (Juliana, 01-02) */
   if (!festa) return;
   _fimpFesta = festa;
   const atual = document.querySelector('.tela:not(.hidden)')?.id;
